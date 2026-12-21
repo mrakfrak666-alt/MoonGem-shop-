@@ -190,16 +190,23 @@ async function setupBot() {
    У Fragment нет открытого API: берём страницу покупки, достаём адрес их внутреннего API и спрашиваем цену 100 звёзд.
    Если формат ответа изменился или Fragment закрылся защитой — цена остаётся прежней, тебе приходит сообщение. */
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+function parsePageTon100(html) { /* на странице покупки в списке пакетов: «100 Stars  1.50 (USD)  1.9678 (TON)» */
+  const txt = String(html).replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ');
+  const m = /(?:^|[^\d.,])100 Stars ([\d.,]+) ([\d.,]+)/i.exec(txt);
+  return m ? parseFloat(m[2].replace(/,/g, '')) : 0;
+}
 async function fetchFragmentTon100() {
   const page = await jfetch(FRAGMENT + '/stars/buy', { headers: { 'user-agent': UA, 'accept-language': 'en-US,en;q=0.9' } });
+  if (page.status !== 200) throw new Error('страница Fragment недоступна (код ' + page.status + ')');
+  const direct = parsePageTon100(page.text); if (direct > 0) return Math.round(direct * 1000) / 1000;
   const m = /"apiUrl"\s*:\s*"([^"]+)"/.exec(page.text || '');
-  if (page.status !== 200 || !m) throw new Error('страница Fragment недоступна или изменилась (код ' + page.status + ')');
+  if (!m) throw new Error('на странице Fragment не нашёлся список цен (возможно, защита от ботов). Начало ответа: ' + String(page.text).replace(/\s+/g, ' ').slice(0, 120));
   const api = new URL(m[1].replace(/\\\//g, '/'), FRAGMENT).href;
   const r = await jfetch(api, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8', 'x-requested-with': 'XMLHttpRequest', 'user-agent': UA, referer: FRAGMENT + '/stars/buy' }, body: 'quantity=100&method=updateStarsPrices' });
   const j = r.json; if (!j) throw new Error('Fragment ответил не JSON (код ' + r.status + ')');
   let v = +(j.cur_price || j.price || 0);
   if (!(v > 0)) { const mm = /icon-ton[^>]*>\s*([\d.,]+)/.exec(String(r.text).replace(/\\"/g, '"')); if (mm) v = parseFloat(mm[1].replace(/,/g, '')); }
-  if (!(v > 0)) throw new Error('в ответе Fragment не нашлась цена');
+  if (!(v > 0)) throw new Error('в ответе Fragment не нашлась цена. Ответ: ' + String(r.text).replace(/\s+/g, ' ').slice(0, 160));
   return Math.round(v * 1000) / 1000;
 }
 async function updateFragment(force) {
