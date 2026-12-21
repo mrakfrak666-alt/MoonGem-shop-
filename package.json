@@ -1,0 +1,8 @@
+{
+  "name": "starshop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Магазин Telegram Stars (Mini App + бот). Без зависимостей, Node.js 22+",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=22.5" }
+}

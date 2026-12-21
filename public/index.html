@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Stars</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:#0e0f14;--card:#171923;--card2:#1f2230;--line:#2a2e3f;--tx:#f4f5f9;--mut:#8b90a7;--ac:#ffc933;--ac2:#ff9d1c;--ok:#35d07f;--bad:#ff5d6c;--blue:#3b82f6}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.4 -apple-system,"Segoe UI",Roboto,sans-serif;overscroll-behavior:none}
+body{padding-bottom:calc(76px + env(safe-area-inset-bottom))}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+.top{padding:18px 16px 6px;display:flex;align-items:center;gap:12px}
+.top .ava{width:40px;height:40px;border-radius:50%;background:var(--card2);display:grid;place-items:center;font-weight:700;overflow:hidden}
+.top .ava img{width:100%;height:100%;object-fit:cover}
+.top b{display:block;font-size:16px}.top span{color:var(--mut);font-size:13px}
+.hero{margin:10px 16px 0;border-radius:22px;padding:20px 18px;background:radial-gradient(120% 140% at 85% 0,#ffdb6a 0,#ffb21e 38%,#e5780b 100%);color:#2a1700;position:relative;overflow:hidden;min-height:128px}
+.hero h1{margin:0 0 4px;font-size:23px;line-height:1.15}.hero p{margin:0;max-width:64%;font-size:13.5px;opacity:.82}
+.hero svg.big{position:absolute;right:-8px;top:-4px;width:150px;height:150px;opacity:.95;filter:drop-shadow(0 8px 14px rgba(120,60,0,.35));transform:rotate(12deg)}
+.hero .tags{display:flex;gap:6px;margin-top:12px;flex-wrap:wrap}.hero .tags i{font-style:normal;font-size:12px;padding:3px 9px;border-radius:99px;background:rgba(40,20,0,.14);font-weight:600}
+h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);margin:22px 16px 10px;font-weight:600}
+.seg{margin:0 16px;display:grid;grid-template-columns:1fr 1fr;background:var(--card);border-radius:14px;padding:4px}
+.seg button{padding:10px;border-radius:11px;font-weight:600;color:var(--mut)}.seg button.on{background:var(--card3,#2b2f42);color:var(--tx);box-shadow:0 1px 0 rgba(255,255,255,.05) inset}
+.inp{margin:10px 16px 0;display:flex;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:0 14px}
+.inp:focus-within{border-color:var(--ac)}.inp em{color:var(--mut);font-style:normal;margin-right:4px}
+.inp input{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--tx);font:inherit;padding:14px 0}
+.packs{margin:0 16px;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.pack{background:var(--card);border:1.5px solid transparent;border-radius:18px;padding:14px;text-align:left;position:relative;transition:transform .12s,border-color .12s}
+.pack:active{transform:scale(.97)}.pack.on{border-color:var(--ac);background:#211f17}
+.pack svg{width:26px;height:26px;margin-bottom:6px;display:block}.pack b{font-size:19px;display:block}.pack span{color:var(--mut);font-size:13px}
+.pack .hit{position:absolute;right:10px;top:10px;font-size:10.5px;font-weight:700;background:var(--ac);color:#3a2400;border-radius:99px;padding:2px 8px}
+.pay{position:fixed;left:0;right:0;bottom:calc(64px + env(safe-area-inset-bottom));padding:10px 16px;background:linear-gradient(transparent,var(--bg) 40%);z-index:5;pointer-events:none}
+.cta{pointer-events:auto;width:100%;border-radius:16px;padding:15px;font-weight:700;font-size:16px;background:linear-gradient(180deg,var(--ac),var(--ac2));color:#2f1b00;box-shadow:0 6px 20px rgba(255,170,20,.28)}
+.cta:disabled{filter:grayscale(.8) brightness(.6);box-shadow:none}
+.nav{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(3,1fr);background:rgba(14,15,20,.94);backdrop-filter:blur(14px);border-top:1px solid var(--line);padding:6px 8px calc(6px + env(safe-area-inset-bottom));z-index:6}
+.nav button{display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;color:var(--mut);font-size:11.5px;font-weight:600;position:relative}
+.nav button.on{color:var(--ac)}.nav svg{width:24px;height:24px}.nav .dot{position:absolute;top:4px;left:calc(50% + 8px);min-width:16px;height:16px;border-radius:9px;background:var(--bad);color:#fff;font-size:10px;display:grid;place-items:center;padding:0 4px}
+.ord{margin:0 16px 10px;background:var(--card);border-radius:18px;padding:14px}
+.ord .r{display:flex;justify-content:space-between;align-items:center;gap:8px}.ord b{font-size:17px}.ord small{color:var(--mut)}
+.st{font-size:12px;font-weight:700;padding:3px 10px;border-radius:99px;background:var(--card2)}.st.new,.st.review{color:var(--ac)}.st.paid{color:var(--blue)}.st.done{color:var(--ok)}.st.cancelled,.st.refunded,.st.expired{color:var(--bad)}
+.ord .btns{display:flex;gap:8px;margin-top:10px}.ord .btns button{flex:1;padding:10px;border-radius:12px;background:var(--card2);font-weight:600}.ord .btns .p{background:var(--ac);color:#2f1b00}
+.empty{text-align:center;color:var(--mut);padding:50px 24px}
+.faq{margin:0 16px 10px;background:var(--card);border-radius:16px;padding:14px 16px}.faq b{display:block;margin-bottom:4px}.faq p{margin:0;color:var(--mut);font-size:14px}
+.toast{position:fixed;left:16px;right:16px;top:calc(12px + env(safe-area-inset-top));background:#2b2f42;border-radius:14px;padding:12px 14px;z-index:20;transform:translateY(-140%);transition:transform .25s;font-weight:600}.toast.on{transform:none}.toast.bad{background:#4b1e25}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:30;display:none;align-items:flex-end}.sheet.on{display:flex}
+.sheet .in{width:100%;max-height:94vh;overflow:auto;background:var(--card);border-radius:24px 24px 0 0;padding:20px 18px calc(22px + env(safe-area-inset-bottom));animation:up .22s}
+@keyframes up{from{transform:translateY(40px);opacity:0}}
+.sheet h3{margin:0 0 4px;font-size:19px}.sheet .sum{display:flex;justify-content:space-between;padding:12px 0;border-bottom:1px solid var(--line)}.sheet .sum span{color:var(--mut)}
+.sheet .cta{margin-top:16px;pointer-events:auto}.sheet .x{width:100%;margin-top:8px;padding:12px;color:var(--mut);font-weight:600}
+.hidden{display:none!important}
+.cbox{background:var(--card2);border-radius:16px;padding:14px;margin:12px 0}.cbox small{color:var(--mut);display:block}.cbox .num{font-size:21px;font-weight:700;letter-spacing:.04em;margin:4px 0 2px;word-break:break-all}
+.cbox .big{font-size:26px;font-weight:800;color:var(--ac)}.cp{padding:7px 14px;border-radius:10px;background:var(--card);font-weight:600;font-size:13px;margin-top:8px}
+.warn{background:#2b2410;border:1px solid #5a4a12;color:#ffd96b;border-radius:12px;padding:10px 12px;font-size:13px;margin-top:10px}
+.sheet .inp{margin:10px 0 0}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute"><defs>
+<linearGradient id="sg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe27a"/><stop offset=".55" stop-color="#ffb41f"/><stop offset="1" stop-color="#ee7d0a"/></linearGradient>
+<symbol id="star" viewBox="0 0 24 24"><path d="M12 1.8l2.9 6.3 6.9.8-5.1 4.7 1.4 6.8L12 17l-6.1 3.4 1.4-6.8L2.2 8.9l6.9-.8z" fill="url(#sg)" stroke="#c96a00" stroke-width=".6" stroke-linejoin="round"/></symbol>
+</defs></svg>
+
+<div class="top"><div class="ava" id="ava"></div><div><b id="nm">…</b><span id="un"></span></div></div>
+
+<main id="v-shop">
+  <div class="hero"><svg class="big"><use href="#star"/></svg><h1>Telegram Stars<br>за крипту</h1><p>Покупай себе или дари другу — без верификации и ожидания</p><div class="tags"><i>⚡ за минуты</i><i>🔒 безопасно</i></div></div>
+  <h2>Кому</h2>
+  <div class="seg"><button id="sSelf" class="on">Себе</button><button id="sFriend">Другу</button></div>
+  <label class="inp hidden" id="recBox"><em>@</em><input id="rec" placeholder="username получателя" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="32"></label>
+  <h2>Оплата</h2>
+  <div class="seg" id="mSeg"><button id="mCrypto" class="on">Крипта</button><button id="mCard">Карта ₴</button></div>
+  <h2>Сколько звёзд</h2>
+  <div class="packs" id="packs"></div>
+  <label class="inp"><svg width="22" height="22" style="margin-right:8px"><use href="#star"/></svg><input id="amt" type="number" inputmode="numeric" placeholder="Своё количество" min="50"><span id="amtUsd" style="color:var(--mut)"></span></label>
+  <div style="height:90px"></div>
+</main>
+
+<main id="v-ord" class="hidden"><h2>Мои заказы</h2><div id="ordList"></div></main>
+
+<main id="v-help" class="hidden"><h2>Вопросы и ответы</h2>
+  <div class="faq"><b>Как это работает?</b><p>Выбираешь количество, указываешь получателя, оплачиваешь счёт в CryptoBot. После оплаты мы отправляем звёзды на указанный @username.</p></div>
+  <div class="faq"><b>Сколько ждать?</b><p>Обычно несколько минут. О выдаче придёт сообщение от бота.</p></div>
+  <div class="faq"><b>Нужен ли аккаунт получателя?</b><p>Нужен только его @username. Можно купить себе или подарить.</p></div>
+  <div class="faq"><b>Что, если ошибся в username?</b><p>Напиши в поддержку до выдачи — отменим заказ и вернём оплату.</p></div>
+  <div class="faq" id="sup"><b>Поддержка</b><p id="supT"></p></div>
+</main>
+
+<div class="pay" id="payBar"><button class="cta" id="buy" disabled>Выбери количество</button></div>
+<nav class="nav">
+  <button data-v="shop" class="on"><svg><use href="#star"/></svg>Магазин</button>
+  <button data-v="ord"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12l1 4H5zM5 7v13h14V7M9 11h6"/></svg>Заказы<i class="dot hidden" id="dot"></i></button>
+  <button data-v="help"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 114 2c-.9.6-1.5 1.1-1.5 2.2M12 17h.01"/></svg>Помощь</button>
+</nav>
+
+<div class="sheet" id="sheet"><div class="in"><h3>Подтверди заказ</h3>
+  <div class="sum"><span>Звёзды</span><b id="shS"></b></div><div class="sum"><span>Получатель</span><b id="shR"></b></div><div class="sum" style="border:0"><span>К оплате</span><b id="shU"></b></div>
+  <button class="cta" id="go">Оплатить в CryptoBot</button><button class="x" id="cancel">Отмена</button></div></div>
+<div class="sheet" id="csheet"><div class="in"><h3>Оплата переводом на карту</h3><small style="color:var(--mut)" id="cInfo"></small>
+  <div class="cbox"><small>Сумма к оплате</small><div class="big" id="cAmt"></div><small style="margin-top:10px">Номер карты</small><div class="num" id="cNum"></div><small id="cWho"></small><button class="cp" id="cCopy">Скопировать номер</button> <button class="cp" id="cCopyA">Скопировать сумму</button></div>
+  <div class="warn" id="cWarn"></div>
+  <label class="inp"><input id="cSender" placeholder="Имя или последние 4 цифры твоей карты" maxlength="60"></label>
+  <button class="cta" id="cPaid">Я оплатил(а)</button><button class="x" id="cClose">Закрыть</button></div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+(function(){
+var tg=window.Telegram&&Telegram.WebApp; if(tg){tg.ready();tg.expand();try{tg.setHeaderColor('#0e0f14');tg.setBackgroundColor('#0e0f14')}catch(e){}}
+var DEV=new URLSearchParams(location.search).get('dev');
+var $=function(i){return document.getElementById(i)}, S=null, sel=0, friend=false, busy=false;
+function api(path,body){
+  var h={'content-type':'application/json'}; if(tg&&tg.initData)h['x-init']=tg.initData; if(DEV)h['x-dev-user']=DEV;
+  return fetch(path,{method:body?'POST':'GET',headers:h,body:body?JSON.stringify(body):undefined}).then(function(r){return r.json().then(function(j){j.__s=r.status;return j})});
+}
+function toast(t,bad){var e=$('toast');e.textContent=t;e.className='toast on'+(bad?' bad':'');clearTimeout(toast.t);toast.t=setTimeout(function(){e.className='toast'},3200)}
+function usd(n){return '$'+(Math.round(n*100)/100).toFixed(2)}
+function fmt(n){return String(n).replace(/\B(?=(\d{3})+(?!\d))/g,' ')}
+function priceOf(s){return Math.max(0.5,Math.ceil(s*S.price*100-1e-9)/100)}
+var method='crypto',cur=null;
+function money(u){return method==='card'?Math.ceil(u*S.uahRate-1e-9)+' ₴':usd(u)}
+var ST={review:'Проверяем оплату',new:'Ждёт оплаты',paid:'В обработке',done:'Выдано',cancelled:'Отменён',refunded:'Возврат',expired:'Счёт истёк'};
+
+function drawPacks(){
+  $('packs').innerHTML=S.packs.map(function(p,i){return '<button class="pack'+(sel===p.stars&&!$('amt').value?' on':'')+'" data-s="'+p.stars+'">'+(p.stars===500?'<i class="hit">Хит</i>':'')+'<svg><use href="#star"/></svg><b>'+fmt(p.stars)+'</b><span>'+money(p.usd)+'</span></button>'}).join('');
+}
+function upd(){
+  var b=$('buy'),st=sel;
+  if(!st||st<S.min){b.disabled=true;b.textContent=st&&st<S.min?'Минимум '+S.min+' ⭐':'Выбери количество';return}
+  if(st>S.max){b.disabled=true;b.textContent='Максимум '+fmt(S.max)+' ⭐';return}
+  b.disabled=false;b.textContent='Купить '+fmt(st)+' ⭐ · '+money(priceOf(st));
+}
+function recip(){return friend?$('rec').value.trim().replace(/^@/,''):(S.me.username||'')}
+function view(v){
+  ['shop','ord','help'].forEach(function(k){$('v-'+k).classList.toggle('hidden',k!==v)});
+  document.querySelectorAll('.nav button').forEach(function(b){b.classList.toggle('on',b.dataset.v===v)});
+  $('payBar').classList.toggle('hidden',v!=='shop'); window.scrollTo(0,0);
+  if(v==='ord')drawOrders();
+}
+function drawOrders(){
+  var L=S.orders; $('ordList').innerHTML=L.length?L.map(function(o){
+    return '<div class="ord"><div class="r"><b>'+fmt(o.stars)+' ⭐</b><span class="st '+o.status+'">'+ST[o.status]+'</span></div><div class="r" style="margin-top:4px"><small>№'+o.no+' · @'+o.recipient+'</small><small>'+(o.method==='card'?o.uah+' ₴':usd(o.usd))+'</small></div>'
+    +(o.status==='new'?(o.method==='card'?'<div class="btns"><button class="p" data-card="'+o.id+'">Реквизиты и оплата</button></div>':'<div class="btns"><button class="p" data-pay="'+o.id+'">Оплатить</button><button data-chk="'+o.id+'">Проверить</button></div>'):o.status==='review'?'<small style="display:block;margin-top:8px">Проверяем перевод — обычно до 15 минут.</small>':'')+'</div>'}).join(''):'<div class="empty">Заказов пока нет.<br>Выбери звёзды в магазине.</div>';
+  var n=L.filter(function(o){return o.status==='new'||o.status==='paid'||o.status==='review'}).length; $('dot').textContent=n; $('dot').classList.toggle('hidden',!n);
+}
+function openPay(url){ if(!url||url==='#dev')return; if(tg&&/^https:\/\/t\.me\//.test(url))tg.openTelegramLink(url); else if(tg)tg.openLink(url); else window.open(url,'_blank') }
+function copy(v,msg){var done=function(){toast(msg)};if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(v).then(done,done);else{var i=document.createElement('input');i.value=v;document.body.appendChild(i);i.select();try{document.execCommand('copy')}catch(e){}i.remove();done()}}
+function openCard(o){cur=o;var c=S.card;$('cInfo').textContent='Заказ №'+o.no+' · '+fmt(o.stars)+' ⭐ → @'+o.recipient;$('cAmt').textContent=o.uah+' ₴';
+  $('cNum').textContent=c.number.replace(/(\d{4})(?=\d)/g,'$1 ');$('cWho').textContent=[c.holder,c.bank].filter(Boolean).join(' · ');
+  $('cWarn').textContent='Переведи ровно '+o.uah+' ₴ и в комментарии укажи код '+o.no+'. После перевода нажми «Я оплатил(а)». Заказ действует '+c.ttl+' мин.';$('csheet').classList.add('on')}
+function load(){
+  return api('/api/shop').then(function(j){
+    if(j.__s!==200){document.body.innerHTML='<div class="empty" style="padding-top:30vh">Открой магазин из Telegram-бота.</div>';throw new Error('auth')}
+    S=j; $('nm').textContent=j.me.name; $('un').textContent=j.me.username?'@'+j.me.username:'без @username';
+    $('ava').textContent=(j.me.name||'?')[0].toUpperCase(); var ph=tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user&&tg.initDataUnsafe.user.photo_url; if(ph)$('ava').innerHTML='<img src="'+ph+'">';
+    $('supT').textContent=j.support?'Пиши: '+j.support:'Напиши администратору магазина через бота.';
+    if(!j.me.username){friend=true;$('sSelf').classList.remove('on');$('sFriend').classList.add('on');$('recBox').classList.remove('hidden')}
+    if(!j.card){$('mSeg').previousElementSibling.classList.add('hidden');$('mSeg').classList.add('hidden')}
+    drawPacks();upd();drawOrders();
+  });
+}
+document.addEventListener('click',function(e){
+  var t=e.target.closest('button'); if(!t||!S)return;
+  if(t.dataset.v)return view(t.dataset.v);
+  if(t.classList.contains('pack')){sel=+t.dataset.s;$('amt').value='';$('amtUsd').textContent='';drawPacks();upd();return}
+  if(t.id==='sSelf'||t.id==='sFriend'){friend=t.id==='sFriend';$('sSelf').classList.toggle('on',!friend);$('sFriend').classList.toggle('on',friend);$('recBox').classList.toggle('hidden',!friend);return}
+  if(t.id==='mCrypto'||t.id==='mCard'){method=t.id==='mCard'?'card':'crypto';$('mCrypto').classList.toggle('on',method==='crypto');$('mCard').classList.toggle('on',method==='card');drawPacks();upd();$('amt').dispatchEvent(new Event('input'));return}
+  if(t.dataset.card){var oc=S.orders.filter(function(x){return x.id===t.dataset.card})[0];if(oc)openCard(oc);return}
+  if(t.id==='cClose'){$('csheet').classList.remove('on');return}
+  if(t.id==='cCopy'){copy(S.card.number,'Номер карты скопирован');return}
+  if(t.id==='cCopyA'){copy(String(cur.uah),'Сумма скопирована');return}
+  if(t.id==='cPaid'){if(busy||!cur)return;busy=true;t.disabled=true;api('/api/order/paid',{id:cur.id,sender:$('cSender').value}).then(function(j){busy=false;t.disabled=false;if(!j.ok)return toast(j.error||'Ошибка',1);$('csheet').classList.remove('on');toast('Спасибо! Проверяем перевод');return load().then(function(){view('ord')})}).catch(function(){busy=false;t.disabled=false;toast('Нет связи с сервером',1)});return}
+  if(t.id==='buy'){var r=recip();if(!r)return toast('Укажи @username получателя',1);
+    $('shS').textContent=fmt(sel)+' ⭐';$('shR').textContent='@'+r;$('shU').textContent=money(priceOf(sel));$('go').textContent=method==='card'?'Перейти к оплате':'Оплатить в CryptoBot';$('sheet').classList.add('on');return}
+  if(t.id==='cancel'){$('sheet').classList.remove('on');return}
+  if(t.id==='go'){if(busy)return;busy=true;t.disabled=true;
+    api('/api/order',{method:method,stars:sel,recipient:friend?recip():'',self:!friend}).then(function(j){
+      busy=false;t.disabled=false;$('sheet').classList.remove('on');
+      if(!j.ok)return toast(j.error||'Ошибка',1);
+      if(j.method==='card')return load().then(function(){openCard({id:j.id,uah:j.uah,stars:j.stars,recipient:j.recipient,no:j.id.slice(-6).toUpperCase()})});
+      return load().then(function(){openPay(j.url);if(j.url==='#dev')toast('DEV: заказ создан');else toast('Счёт создан, оплати в CryptoBot')});
+    }).catch(function(){busy=false;t.disabled=false;toast('Нет связи с сервером',1)});return}
+  if(t.dataset.pay){var o=S.orders.filter(function(x){return x.id===t.dataset.pay})[0];if(o)openPay(o.url);return}
+  if(t.dataset.chk){api('/api/order/check',{id:t.dataset.chk}).then(function(j){return load().then(function(){toast(j.status==='paid'||j.status==='done'?'Оплата получена ✅':'Пока не оплачен')})});return}
+});
+$('amt').addEventListener('input',function(){var v=Math.floor(+this.value);sel=v>0?v:0;$('amtUsd').textContent=v>=S.min&&v<=S.max?money(priceOf(v)):'';drawPacks();upd()});
+/* пока есть неоплаченные/необработанные заказы — обновляем список */
+setInterval(function(){if(S&&!document.hidden&&S.orders.some(function(o){return o.status==='new'||o.status==='paid'||o.status==='review'}))load().catch(function(){})},8000);
+document.addEventListener('visibilitychange',function(){if(!document.hidden&&S)load().catch(function(){})});
+load();
+})();
+</script></body></html>

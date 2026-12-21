@@ -1,0 +1,321 @@
+'use strict';
+/* StarShop: магазин Telegram Stars. Mini App + бот + админка. Без зависимостей, Node 22+.
+   Оплата: CryptoBot (USDT/TON/...). Выдача звёзд: вручную из админки (или своим скриптом через /api/admin/*). */
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const store = require('./store');
+
+const E = process.env;
+const PORT = +E.PORT || 3000;
+const BOT_TOKEN = E.BOT_TOKEN || '';
+const BOT_USERNAME = (E.BOT_USERNAME || '').replace(/^@/, '');
+const ADMIN_IDS = (E.ADMIN_IDS || '').split(',').map(s => s.trim()).filter(Boolean);
+const ADMIN_KEY = E.ADMIN_KEY || '';
+const CB_TOKEN = E.CRYPTOBOT_TOKEN || '';
+const CB_URL = (E.CRYPTOBOT_URL || 'https://pay.crypt.bot').replace(/\/+$/, '');
+const TG_API = (E.TG_API_URL || 'https://api.telegram.org').replace(/\/+$/, '');
+const PUBLIC_URL = (E.PUBLIC_URL || E.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
+const DEV = !BOT_TOKEN;
+const TTL = Math.max(5, +E.PAY_TTL_MIN || 30) * 60;
+const MIN_STARS = +E.MIN_STARS || 50, MAX_STARS = +E.MAX_STARS || 100000;
+const DEF_PRICE = +E.STAR_PRICE_USD || 0.0185; /* цена одной звезды в долларах; в админке можно менять */
+const PACKS = [50, 100, 250, 500, 1000, 2500, 5000, 10000];
+const SECRET = E.PAY_PATH_SECRET || crypto.createHash('sha256').update('shop|' + BOT_TOKEN + '|' + CB_TOKEN + '|' + ADMIN_KEY).digest('hex').slice(0, 24);
+const TG_SECRET = crypto.createHash('sha256').update('tg|' + SECRET).digest('hex').slice(0, 32);
+const DATA_DIR = E.DATA_DIR || path.join(__dirname, 'data');
+const PUB = path.join(__dirname, 'public');
+const now = () => Date.now();
+let B;
+
+/* ---------- утилиты ---------- */
+const send = (res, code, obj) => { const s = JSON.stringify(obj); res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(s); };
+const eq = (a, b) => { a = Buffer.from(String(a)); b = Buffer.from(String(b)); return a.length === b.length && crypto.timingSafeEqual(a, b); };
+function readRaw(req, max) {
+  return new Promise((ok, no) => {
+    let n = 0; const ch = [];
+    req.on('data', c => { n += c.length; if (n > max) { no(new Error('too big')); req.destroy(); } else ch.push(c); });
+    req.on('end', () => ok(Buffer.concat(ch).toString('utf8')));
+    req.on('error', no);
+  });
+}
+async function readBody(req, max) { try { return JSON.parse((await readRaw(req, max || 4096)) || '{}') || {}; } catch (e) { return {}; } }
+const hits = new Map();
+function limited(ip, max) { const t = now(), h = (hits.get(ip) || []).filter(x => t - x < 60000); h.push(t); hits.set(ip, h); return h.length > max; }
+setInterval(() => { const t = now(); for (const [k, v] of hits) if (!v.some(x => t - x < 60000)) hits.delete(k); }, 60000).unref();
+async function jfetch(url, opt) {
+  const r = await fetch(url, Object.assign({ signal: AbortSignal.timeout(12000) }, opt));
+  const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch (e) { /* не JSON */ }
+  return { status: r.status, json, text };
+}
+const jpost = (url, headers, body) => jfetch(url, { method: 'POST', headers: Object.assign({ 'content-type': 'application/json' }, headers), body: JSON.stringify(body) });
+const tg = (method, body) => jpost(TG_API + '/bot' + BOT_TOKEN + '/' + method, {}, body);
+const esc = s => String(s == null ? '' : s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const money = n => (Math.round(n * 100) / 100).toFixed(2);
+async function audit(admin, action, target, details) { try { await B.batch([['INSERT INTO audit(ts,admin,action,target,details) VALUES(?,?,?,?,?)', [now(), String(admin), action, String(target || ''), JSON.stringify(details || {})]]]); } catch (e) { /* журнал не критичен */ } }
+
+/* ---------- настройки (цена за звезду) ---------- */
+async function cfgGet(k, def) { const r = (await B.batch([['SELECT value FROM config WHERE key=?', [k]]]))[0].rows[0]; return r ? r.value : def; }
+async function cfgSet(k, v) { await B.batch([['INSERT INTO config(key,value,updated) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated', [k, String(v), now()]]]); }
+const getPrice = async () => { const v = +(await cfgGet('price', DEF_PRICE)); return v > 0 ? v : DEF_PRICE; };
+const getUah = async () => { const v = +(await cfgGet('uah_rate', E.UAH_RATE || 42)); return v > 5 ? v : 42; }; /* гривен за 1 $ (с твоей наценкой) */
+const getCard = async () => ({ number: String(await cfgGet('card', E.CARD_NUMBER || '')).replace(/\s+/g, ''), holder: await cfgGet('holder', E.CARD_HOLDER || ''), bank: await cfgGet('bank', E.CARD_BANK || '') });
+const CARD_TTL = Math.max(10, +E.CARD_TTL_MIN || 60) * 60;
+const calcUsd = (stars, price) => Math.max(0.5, Math.ceil(stars * price * 100 - 1e-9) / 100);
+
+/* ---------- авторизация Mini App ---------- */
+function authUser(req) {
+  const init = String(req.headers['x-init'] || '');
+  if (DEV) { const d = String(req.headers['x-dev-user'] || ''); return /^\d{1,12}$/.test(d) ? { id: d, name: 'Dev ' + d, username: 'dev' + d } : null; }
+  if (!init || init.length > 4096) return null;
+  const p = new URLSearchParams(init), hash = p.get('hash'); if (!hash) return null;
+  p.delete('hash');
+  const str = [...p.entries()].map(([k, v]) => k + '=' + v).sort().join('\n');
+  const key = crypto.createHmac('sha256', 'WebAppData').update(BOT_TOKEN).digest();
+  if (!eq(crypto.createHmac('sha256', key).update(str).digest('hex'), hash)) return null;
+  if (now() / 1000 - Number(p.get('auth_date') || 0) > 86400) return null;
+  try { const u = JSON.parse(p.get('user') || ''); if (!u || !u.id) return null; return { id: String(u.id), name: [u.first_name, u.last_name].filter(Boolean).join(' ') || 'Игрок', username: u.username || '' }; } catch (e) { return null; }
+}
+async function ensureUser(u) {
+  await B.batch([['INSERT INTO users(id,name,username,created,last_seen) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, username=excluded.username, last_seen=excluded.last_seen', [u.id, u.name, u.username, now(), now()]]]);
+  return (await B.batch([['SELECT * FROM users WHERE id=?', [u.id]]]))[0].rows[0];
+}
+const isAdminReq = req => ADMIN_KEY && eq(String(req.headers['x-admin-key'] || ''), ADMIN_KEY);
+
+/* ---------- уведомления ---------- */
+async function say(chat, text, markup) {
+  if (DEV || !chat) return;
+  try { await tg('sendMessage', { chat_id: chat, text, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: markup }); } catch (e) { console.error('say:', e.message); }
+}
+const notifyAdmins = text => Promise.all(ADMIN_IDS.map(id => say(id, text)));
+const shortId = id => id.slice(-6).toUpperCase();
+
+/* ---------- заказы ---------- */
+const USERNAME_RE = /^[A-Za-z][A-Za-z0-9_]{4,31}$/;
+async function createOrder(u, b) {
+  const stars = Math.floor(+b.stars);
+  if (!(stars >= MIN_STARS)) return { error: 'Минимум — ' + MIN_STARS + ' ⭐' };
+  if (stars > MAX_STARS) return { error: 'Максимум за раз — ' + MAX_STARS + ' ⭐' };
+  let rec = String(b.recipient || '').trim().replace(/^@/, '');
+  if (!rec || b.self) rec = u.username;
+  if (!rec) return { error: 'У тебя нет @username в Telegram — укажи получателя вручную' };
+  if (!USERNAME_RE.test(rec)) return { error: 'Некорректный @username получателя' };
+  const user = await ensureUser(u); if (user.banned) return { banned: true };
+  const open = (await B.batch([["SELECT COUNT(*) c FROM orders WHERE user=? AND status='new' AND created>?", [u.id, now() - TTL * 1000]]]))[0].rows[0].c;
+  if (open >= 4) return { error: 'Слишком много неоплаченных счетов — оплати или подожди' };
+  const usd = calcUsd(stars, await getPrice());
+  const method = b.method === 'card' ? 'card' : 'crypto';
+  const card = await getCard();
+  if (method === 'card' && !card.number) return { error: 'Оплата картой сейчас недоступна' };
+  const uah = method === 'card' ? Math.ceil(usd * await getUah() - 1e-9) : null;
+  const id = 'O' + crypto.randomBytes(8).toString('hex');
+  await B.batch([["INSERT INTO orders(id,user,stars,recipient,usd,status,created,method,uah) VALUES(?,?,?,?,?,'new',?,?,?)", [id, u.id, stars, rec, usd, now(), method, uah]]]);
+  if (method === 'card') return { ok: true, id, method, uah, usd, stars, recipient: rec };
+  try {
+    let url, ext = null;
+    if (CB_TOKEN) {
+      const j = (await jpost(CB_URL + '/api/createInvoice', { 'Crypto-Pay-API-Token': CB_TOKEN }, Object.assign({
+        currency_type: 'fiat', fiat: 'USD', amount: money(usd), accepted_assets: 'USDT,TON,USDC,BTC,ETH,LTC,TRX,BNB',
+        description: stars + ' Telegram Stars → @' + rec, payload: id, expires_in: TTL,
+      }, BOT_USERNAME ? { paid_btn_name: 'openBot', paid_btn_url: 'https://t.me/' + BOT_USERNAME } : {}))).json;
+      if (!j || !j.ok) throw new Error('cryptobot: ' + JSON.stringify(j && j.error || j));
+      url = j.result.bot_invoice_url || j.result.pay_url; ext = j.result.invoice_id;
+    } else if (DEV) url = '#dev';
+    else throw new Error('нет способа оплаты (CRYPTOBOT_TOKEN)');
+    await B.batch([['UPDATE orders SET pay_url=?, invoice_id=? WHERE id=?', [url, ext != null ? String(ext) : null, id]]]);
+    return { ok: true, id, url, usd, stars, recipient: rec };
+  } catch (e) {
+    console.error('order create:', e.message);
+    await B.batch([["UPDATE orders SET status='failed' WHERE id=?", [id]]]);
+    return { error: 'Не удалось создать счёт, попробуй позже' };
+  }
+}
+async function settle(id, ext, minUsd) {
+  const row = (await B.batch([['SELECT * FROM orders WHERE id=?', [id]]]))[0].rows[0]; if (!row) return false;
+  if (ext && row.invoice_id && String(ext) !== String(row.invoice_id)) return false;
+  if (minUsd != null && row.usd - minUsd > 0.011) return false;
+  const up = (await B.batch([["UPDATE orders SET status='paid', paid_at=? WHERE id=? AND status IN ('new','expired','review')", [now(), id]]]))[0];
+  if (up.changes !== 1) return false;
+  await audit('system', 'order-paid', id, { usd: row.usd });
+  await say(row.user, '✅ <b>Оплата получена!</b>\n' + row.stars + ' ⭐ → @' + esc(row.recipient) + '\nЗаказ №' + shortId(id) + ' в обработке, обычно это занимает несколько минут.');
+  await notifyAdmins('💰 <b>Новый оплаченный заказ №' + shortId(id) + '</b>\n' + row.stars + ' ⭐ → @' + esc(row.recipient) + '\nСумма: ' + (row.method === 'card' ? row.uah + ' ₴' : '$' + money(row.usd)) + '\nОткрой админку и выдай звёзды.');
+  return true;
+}
+async function pollInvoices() {
+  try {
+    if (CB_TOKEN) {
+      const rows = (await B.batch([["SELECT id,invoice_id FROM orders WHERE status IN ('new','expired') AND invoice_id IS NOT NULL AND created>? ORDER BY created DESC LIMIT 50", [now() - 3 * 3600e3]]]))[0].rows;
+      if (rows.length) {
+        const j = (await jfetch(CB_URL + '/api/getInvoices?invoice_ids=' + rows.map(r => r.invoice_id).join(',') + '&status=paid', { headers: { 'Crypto-Pay-API-Token': CB_TOKEN } })).json;
+        for (const inv of (j && j.ok && j.result && j.result.items) || []) if (inv.status === 'paid' && inv.payload) await settle(String(inv.payload), inv.invoice_id);
+      }
+    }
+    await B.batch([["UPDATE orders SET status='expired' WHERE status='new' AND ((method='card' AND created<?) OR (method!='card' AND created<?))", [now() - CARD_TTL * 1000, now() - TTL * 1000]]]);
+  } catch (e) { console.error('poll:', e.message); }
+}
+
+/* ---------- бот ---------- */
+const appUrl = () => PUBLIC_URL || '';
+async function onBot(u) {
+  const m = u.message; if (!m || !m.chat || m.chat.type !== 'private') return;
+  const text = String(m.text || '');
+  const kb = appUrl() ? { inline_keyboard: [[{ text: '⭐ Купить Stars', web_app: { url: appUrl() } }]] } : undefined;
+  if (/^\/start/.test(text)) await say(m.chat.id, '⭐ <b>Магазин Telegram Stars</b>\n\nПокупай Stars себе или в подарок другу: оплата криптовалютой, без КУС и ожидания.\n\n• от ' + MIN_STARS + ' ⭐\n• выдача вручную за несколько минут\n• можно отправить на любой @username', kb);
+  else if (/^\/(orders|заказы)/.test(text)) {
+    const list = (await B.batch([['SELECT * FROM orders WHERE user=? ORDER BY created DESC LIMIT 5', [String(m.chat.id)]]]))[0].rows;
+    await say(m.chat.id, list.length ? '<b>Твои заказы</b>\n' + list.map(o => '№' + shortId(o.id) + ' · ' + o.stars + ' ⭐ → @' + esc(o.recipient) + ' · ' + statusRu(o.status)).join('\n') : 'Заказов пока нет.', kb);
+  } else if (/^\/help/.test(text)) await say(m.chat.id, 'Нужна помощь? Напиши администратору: ' + (E.SUPPORT || 'через этот бот'), kb);
+  else if (ADMIN_IDS.includes(String(m.chat.id)) && /^\/admin/.test(text)) await say(m.chat.id, 'Админка: ' + (appUrl() ? appUrl() + '/admin' : '/admin'));
+}
+const statusRu = s => ({ review: '🔎 проверяем оплату',  new: '⏳ ждёт оплаты', paid: '🔄 в обработке', done: '✅ выдано', cancelled: '❌ отменён', refunded: '↩️ возврат', expired: '⌛ истёк', failed: '⚠️ ошибка' }[s] || s);
+async function setupBot() {
+  if (!BOT_TOKEN || !PUBLIC_URL) return console.log('Вебхук бота не ставится: нужны BOT_TOKEN и PUBLIC_URL');
+  const r = await tg('setWebhook', { url: PUBLIC_URL + '/hook/tg/' + SECRET, allowed_updates: ['message'], secret_token: TG_SECRET });
+  console.log('Вебхук бота:', r.json && r.json.ok ? 'ok' : JSON.stringify(r.json));
+  await tg('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Купить Stars', web_app: { url: PUBLIC_URL } } });
+  await tg('setMyCommands', { commands: [{ command: 'start', description: 'Открыть магазин' }, { command: 'orders', description: 'Мои заказы' }, { command: 'help', description: 'Помощь' }] });
+}
+
+/* ---------- HTTP ---------- */
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.ico': 'image/x-icon' };
+function serveStatic(res, p) {
+  const f = p === '/' ? '/index.html' : p === '/admin' ? '/admin.html' : p;
+  const full = path.join(PUB, path.normalize(f).replace(/^(\.\.[/\\])+/, ''));
+  if (!full.startsWith(PUB) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) { res.writeHead(404); res.end('Not found'); return; }
+  const ext = path.extname(full);
+  res.writeHead(200, { 'content-type': MIME[ext] || 'application/octet-stream', 'cache-control': ext === '.html' ? 'no-cache' : 'public, max-age=3600', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+  res.end(fs.readFileSync(full));
+}
+const pubOrder = o => ({ id: o.id, no: shortId(o.id), stars: o.stars, recipient: o.recipient, usd: o.usd, method: o.method || 'crypto', uah: o.uah, status: o.status, url: o.status === 'new' && o.method !== 'card' ? o.pay_url : null, created: o.created, paid_at: o.paid_at, done_at: o.done_at });
+
+async function route(req, res) {
+  const url = new URL(req.url, 'http://x'), p = url.pathname, ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  if (p === '/health') return send(res, 200, { ok: true });
+  let m;
+  /* вебхуки */
+  if (req.method === 'POST' && (m = /^\/hook\/(cryptobot|tg)\/([a-f0-9]{8,64})$/.exec(p))) {
+    if (!eq(m[2], SECRET)) return send(res, 404, { error: 'no' });
+    const raw = await readRaw(req, 100 * 1024);
+    if (m[1] === 'cryptobot') {
+      if (!CB_TOKEN) return send(res, 404, { error: 'off' });
+      const sig = crypto.createHmac('sha256', crypto.createHash('sha256').update(CB_TOKEN).digest()).update(raw).digest('hex');
+      if (!eq(sig, String(req.headers['crypto-pay-api-signature'] || ''))) return send(res, 401, { error: 'sig' });
+      const u = JSON.parse(raw || '{}');
+      if (u.update_type === 'invoice_paid' && u.payload && u.payload.status === 'paid' && u.payload.payload) await settle(String(u.payload.payload), u.payload.invoice_id);
+      return send(res, 200, { ok: true });
+    }
+    if (!eq(String(req.headers['x-telegram-bot-api-secret-token'] || ''), TG_SECRET)) return send(res, 401, { error: 'sig' });
+    try { await onBot(JSON.parse(raw || '{}')); } catch (e) { console.error('bot:', e.message); }
+    return send(res, 200, { ok: true });
+  }
+  /* API игрока */
+  if (p === '/api/shop' && req.method === 'GET') {
+    if (limited(ip, 300)) return send(res, 429, { error: 'rate' });
+    const u = authUser(req); if (!u) return send(res, 401, { error: 'auth' });
+    const user = await ensureUser(u), price = await getPrice(), rate = await getUah(), card = await getCard();
+    const orders = (await B.batch([['SELECT * FROM orders WHERE user=? AND status!=? ORDER BY created DESC LIMIT 30', [u.id, 'failed']]]))[0].rows;
+    return send(res, 200, { me: { id: u.id, name: u.name, username: u.username, banned: !!user.banned }, price, min: MIN_STARS, max: MAX_STARS, packs: PACKS.map(s => ({ stars: s, usd: calcUsd(s, price) })), pay: !!CB_TOKEN || DEV, uahRate: rate, card: card.number ? { number: card.number, holder: card.holder, bank: card.bank, ttl: CARD_TTL / 60 } : null, dev: DEV, support: E.SUPPORT || '', orders: orders.map(pubOrder) });
+  }
+  if (p === '/api/quote' && req.method === 'GET') {
+    const u = authUser(req); if (!u) return send(res, 401, { error: 'auth' });
+    const s = Math.floor(+url.searchParams.get('stars'));
+    if (!(s >= MIN_STARS && s <= MAX_STARS)) return send(res, 400, { error: 'range' });
+    return send(res, 200, { stars: s, usd: calcUsd(s, await getPrice()) });
+  }
+  if (p === '/api/order' && req.method === 'POST') {
+    if (limited(ip, 40)) return send(res, 429, { error: 'rate' });
+    const u = authUser(req); if (!u) return send(res, 401, { error: 'auth' });
+    const r = await createOrder(u, await readBody(req, 1024));
+    return send(res, r.banned ? 403 : r.error ? 400 : 200, r);
+  }
+  if (p === '/api/order/check' && req.method === 'POST') { /* кнопка «Я оплатил» — проверка вне очереди */
+    if (limited(ip, 40)) return send(res, 429, { error: 'rate' });
+    const u = authUser(req); if (!u) return send(res, 401, { error: 'auth' });
+    await pollInvoices();
+    const o = (await B.batch([['SELECT * FROM orders WHERE id=? AND user=?', [String((await readBody(req, 256)).id || ''), u.id]]]))[0].rows[0];
+    return o ? send(res, 200, pubOrder(o)) : send(res, 404, { error: 'нет' });
+  }
+  if (p === '/api/order/paid' && req.method === 'POST') { /* «Я оплатил» для перевода на карту */
+    if (limited(ip, 30)) return send(res, 429, { error: 'rate' });
+    const u = authUser(req); if (!u) return send(res, 401, { error: 'auth' });
+    const b = await readBody(req, 512), sender = String(b.sender || '').trim().slice(0, 60);
+    const o = (await B.batch([["SELECT * FROM orders WHERE id=? AND user=? AND method='card'", [String(b.id || ''), u.id]]]))[0].rows[0];
+    if (!o) return send(res, 404, { error: 'Заказ не найден' });
+    const up = (await B.batch([["UPDATE orders SET status='review', sender=? WHERE id=? AND status IN ('new','expired')", [sender || null, o.id]]]))[0];
+    if (up.changes !== 1) return send(res, 409, { error: 'Заказ уже в обработке' });
+    await notifyAdmins('🔎 <b>Проверь перевод по заказу №' + shortId(o.id) + '</b>\nСумма: <b>' + o.uah + ' ₴</b> на карту\n' + o.stars + ' ⭐ → @' + esc(o.recipient) + (sender ? '\nОтправитель: ' + esc(sender) : '') + '\nЕсли деньги пришли — подтверди в админке.');
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/dev/pay' && req.method === 'POST' && DEV) { /* только локальная проверка без бота */
+    const u = authUser(req); if (!u) return send(res, 401, { error: 'auth' });
+    return send(res, 200, { ok: await settle(String((await readBody(req, 256)).id || '')) });
+  }
+  /* админка */
+  if (p.startsWith('/api/admin/')) {
+    if (limited(ip, 240)) return send(res, 429, { error: 'rate' });
+    if (!isAdminReq(req)) return send(res, 401, { error: 'auth' });
+    if (p === '/api/admin/overview') {
+      const st = (await B.batch([
+        ["SELECT status, COUNT(*) c, COALESCE(SUM(usd),0) usd, COALESCE(SUM(stars),0) stars FROM orders GROUP BY status", []],
+        ['SELECT COUNT(*) c FROM users', []],
+        ['SELECT o.*, u.name uname, u.username uuser FROM orders o LEFT JOIN users u ON u.id=o.user WHERE o.status!=? ORDER BY (o.status IN (?,?)) DESC, o.created DESC LIMIT 120', ['failed', 'paid', 'review']],
+      ]));
+      return send(res, 200, { stats: st[0].rows, users: st[1].rows[0].c, orders: st[2].rows, price: await getPrice(), uahRate: await getUah(), card: await getCard(), cb: !!CB_TOKEN, hook: PUBLIC_URL ? PUBLIC_URL + '/hook/cryptobot/' + SECRET : '(задай PUBLIC_URL)', bot: !!BOT_TOKEN });
+    }
+    if (p === '/api/admin/order' && req.method === 'POST') {
+      const b = await readBody(req, 1024), o = (await B.batch([['SELECT * FROM orders WHERE id=?', [String(b.id || '')]]]))[0].rows[0];
+      if (!o) return send(res, 404, { error: 'нет такого заказа' });
+      const act = String(b.action || ''), note = String(b.note || '').slice(0, 300);
+      if (act === 'paid') { /* подтверждение перевода на карту */
+        if (o.method !== 'card' || !['new', 'review', 'expired'].includes(o.status)) return send(res, 400, { error: 'Подтвердить можно только перевод на карту, который ещё не оплачен' });
+        const ok = await settle(o.id, null, null); await audit('admin', 'order-paid-card', o.id, { note }); return send(res, ok ? 200 : 409, ok ? { ok: true } : { error: 'Статус уже изменился, обнови список' });
+      }
+      if (act === 'cancel' && !['new', 'review', 'expired'].includes(o.status)) return send(res, 400, { error: 'Отменить можно только неоплаченный заказ (для оплаченного — возврат)' });
+      const next = { done: 'done', cancel: 'cancelled', refund: 'refunded' }[act];
+      if (!next) return send(res, 400, { error: 'action' });
+      if (act === 'done' && o.status !== 'paid') return send(res, 400, { error: 'Выдать можно только оплаченный заказ' });
+      if ((act === 'refund') && o.status !== 'paid') return send(res, 400, { error: 'Возврат — только для оплаченного заказа' });
+      const up = (await B.batch([['UPDATE orders SET status=?, done_at=?, note=? WHERE id=? AND status=?', [next, now(), note || null, o.id, o.status]]]))[0];
+      if (up.changes !== 1) return send(res, 409, { error: 'Статус уже изменился, обнови список' });
+      await audit('admin', 'order-' + act, o.id, { note });
+      if (act === 'done') await say(o.user, '🎉 <b>Звёзды отправлены!</b>\n' + o.stars + ' ⭐ → @' + esc(o.recipient) + '\nЗаказ №' + shortId(o.id) + '. Спасибо за покупку!');
+      else if (act === 'refund') await say(o.user, '↩️ По заказу №' + shortId(o.id) + ' оформлен возврат. ' + (note ? esc(note) : 'Напиши в поддержку, если остались вопросы.'));
+      else await say(o.user, '❌ Заказ №' + shortId(o.id) + ' отменён.' + (note ? '\n' + esc(note) : ''));
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/admin/price' && req.method === 'POST') {
+      const v = +(await readBody(req, 256)).price;
+      if (!(v >= 0.005 && v <= 1)) return send(res, 400, { error: 'Цена за звезду должна быть от 0.005 до 1 $' });
+      await cfgSet('price', v); await audit('admin', 'price', '', { v }); return send(res, 200, { ok: true, price: v });
+    }
+    if (p === '/api/admin/settings' && req.method === 'POST') {
+      const b = await readBody(req, 1024);
+      if (b.uah_rate != null) { const v = +b.uah_rate; if (!(v >= 5 && v <= 500)) return send(res, 400, { error: 'Курс гривны: от 5 до 500 ₴ за $' }); await cfgSet('uah_rate', v); }
+      if (b.card != null) { const c = String(b.card).replace(/\s+/g, ''); if (c && !/^\d{16}$/.test(c)) return send(res, 400, { error: 'Номер карты — 16 цифр' }); await cfgSet('card', c); }
+      if (b.holder != null) await cfgSet('holder', String(b.holder).slice(0, 60));
+      if (b.bank != null) await cfgSet('bank', String(b.bank).slice(0, 40));
+      await audit('admin', 'settings', '', { keys: Object.keys(b) }); return send(res, 200, { ok: true });
+    }
+    if (p === '/api/admin/ban' && req.method === 'POST') {
+      const b = await readBody(req, 256); await B.batch([['UPDATE users SET banned=? WHERE id=?', [b.banned ? 1 : 0, String(b.id || '')]]]); await audit('admin', 'ban', b.id, { banned: !!b.banned }); return send(res, 200, { ok: true });
+    }
+    if (p === '/api/admin/broadcast' && req.method === 'POST') {
+      const text = String((await readBody(req, 4000)).text || '').trim().slice(0, 3500); if (!text) return send(res, 400, { error: 'Пустой текст' });
+      const ids = (await B.batch([['SELECT id FROM users WHERE banned=0', []]]))[0].rows; let n = 0;
+      (async () => { for (const r of ids) { await say(r.id, esc(text)); n++; await new Promise(r2 => setTimeout(r2, 60)); } console.log('Рассылка завершена:', n); })();
+      await audit('admin', 'broadcast', '', { n: ids.length }); return send(res, 200, { ok: true, users: ids.length });
+    }
+    return send(res, 404, { error: 'no' });
+  }
+  if (req.method === 'GET') return serveStatic(res, p);
+  res.writeHead(404); res.end('Not found');
+}
+
+(async () => {
+  B = await store.open({ TURSO_URL: E.TURSO_URL, TURSO_TOKEN: E.TURSO_TOKEN, DATA_DIR });
+  http.createServer((req, res) => { route(req, res).catch(e => { console.error('route:', e.message); if (!res.headersSent) send(res, 500, { error: 'server' }); }); }).listen(PORT, () => console.log('StarShop на порту ' + PORT + (DEV ? ' (DEV: без BOT_TOKEN, вход по x-dev-user)' : '')));
+  setInterval(pollInvoices, 30000).unref();
+  setupBot().catch(e => console.error('Бот:', e.message));
+  if (CB_TOKEN && !PUBLIC_URL) console.log('PUBLIC_URL не задан: вебхук CryptoBot не принимается, работает проверка раз в 30 секунд');
+})();
