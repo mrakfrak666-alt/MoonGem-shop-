@@ -66,7 +66,7 @@ const SCHEMA = [
 async function open(env) {
   const be = env.TURSO_URL && env.TURSO_TOKEN ? tursoBackend(env.TURSO_URL, env.TURSO_TOKEN) : sqliteBackend(env.DATA_DIR);
   await be.batch(SCHEMA.map(s => [s, []]));
-  for (const c of ["method TEXT NOT NULL DEFAULT 'crypto'", 'uah INTEGER', 'sender TEXT']) { try { await be.batch([['ALTER TABLE orders ADD COLUMN ' + c, []]]); } catch (e) { /* колонка уже есть */ } }
+  for (const c of ["method TEXT NOT NULL DEFAULT 'crypto'", 'uah INTEGER', 'sender TEXT', 'bank TEXT']) { try { await be.batch([['ALTER TABLE orders ADD COLUMN ' + c, []]]); } catch (e) { /* колонка уже есть */ } }
   return be;
 }
 module.exports = { open, sqliteBackend, tursoBackend };

@@ -92,6 +92,7 @@ h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut)
 
 <div class="sheet" id="sheet"><div class="in"><h3>Подтверди заказ</h3>
   <div class="sum"><span>Звёзды</span><b id="shS"></b></div><div class="sum"><span>Получатель</span><b id="shR"></b></div><div class="sum" style="border:0"><span>К оплате</span><b id="shU"></b></div>
+  <div id="bankRow" class="hidden" style="margin-top:12px"><small style="color:var(--mut)">Куда переводить</small><div class="seg" id="bankSeg" style="margin:6px 0 0"></div></div>
   <button class="cta" id="go">Оплатить в CryptoBot</button><button class="x" id="cancel">Отмена</button></div></div>
 <div class="sheet" id="csheet"><div class="in"><h3>Оплата переводом на карту</h3><small style="color:var(--mut)" id="cInfo"></small>
   <div class="cbox"><small>Сумма к оплате</small><div class="big" id="cAmt"></div><small style="margin-top:10px">Номер карты</small><div class="num" id="cNum"></div><small id="cWho"></small><button class="cp" id="cCopy">Скопировать номер</button> <button class="cp" id="cCopyA">Скопировать сумму</button></div>
@@ -113,7 +114,7 @@ function toast(t,bad){var e=$('toast');e.textContent=t;e.className='toast on'+(b
 function usd(n){return '$'+(Math.round(n*100)/100).toFixed(2)}
 function fmt(n){return String(n).replace(/\B(?=(\d{3})+(?!\d))/g,' ')}
 function priceOf(s){return Math.max(0.5,Math.ceil(s*S.price*100-1e-9)/100)}
-var method='crypto',cur=null;
+var method='crypto',cur=null,bank='';
 function money(u){return method==='card'?Math.ceil(u*S.uahRate-1e-9)+' ₴':usd(u)}
 var ST={review:'Проверяем оплату',new:'Ждёт оплаты',paid:'В обработке',done:'Выдано',cancelled:'Отменён',refunded:'Возврат',expired:'Счёт истёк'};
 
@@ -140,10 +141,12 @@ function drawOrders(){
   var n=L.filter(function(o){return o.status==='new'||o.status==='paid'||o.status==='review'}).length; $('dot').textContent=n; $('dot').classList.toggle('hidden',!n);
 }
 function openPay(url){ if(!url||url==='#dev')return; if(tg&&/^https:\/\/t\.me\//.test(url))tg.openTelegramLink(url); else if(tg)tg.openLink(url); else window.open(url,'_blank') }
+function drawBanks(){var on=method==='card'&&S.cards&&S.cards.length>1;$('bankRow').classList.toggle('hidden',!on);if(!S.cards)return;if(!bank||!S.cards.some(function(c){return c.bank===bank}))bank=S.cards[0].bank;
+  var sg=$('bankSeg');sg.style.gridTemplateColumns='repeat('+Math.min(S.cards.length,2)+',1fr)';sg.innerHTML=S.cards.map(function(c){return '<button data-bank="'+c.bank.replace(/"/g,'')+'" class="'+(c.bank===bank?'on':'')+'">'+c.bank.replace(/[<>&]/g,'')+'</button>'}).join('')}
 function copy(v,msg){var done=function(){toast(msg)};if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(v).then(done,done);else{var i=document.createElement('input');i.value=v;document.body.appendChild(i);i.select();try{document.execCommand('copy')}catch(e){}i.remove();done()}}
-function openCard(o){cur=o;var c=S.card;$('cInfo').textContent='Заказ №'+o.no+' · '+fmt(o.stars)+' ⭐ → @'+o.recipient;$('cAmt').textContent=o.uah+' ₴';
+function openCard(o){cur=o;var c=S.cards.filter(function(x){return x.bank===o.bank})[0]||S.cards[0];cur.num=c.number;$('cInfo').textContent='Заказ №'+o.no+' · '+fmt(o.stars)+' ⭐ → @'+o.recipient;$('cAmt').textContent=o.uah+' ₴';
   $('cNum').textContent=c.number.replace(/(\d{4})(?=\d)/g,'$1 ');$('cWho').textContent=[c.holder,c.bank].filter(Boolean).join(' · ');
-  $('cWarn').textContent='Переведи ровно '+o.uah+' ₴ и в комментарии укажи код '+o.no+'. После перевода нажми «Я оплатил(а)». Заказ действует '+c.ttl+' мин.';$('csheet').classList.add('on')}
+  $('cWarn').textContent='Переведи ровно '+o.uah+' ₴ и в комментарии укажи код '+o.no+'. После перевода нажми «Я оплатил(а)». Заказ действует '+S.cardTtl+' мин.';$('csheet').classList.add('on')}
 function load(){
   return api('/api/shop').then(function(j){
     if(j.__s!==200){document.body.innerHTML='<div class="empty" style="padding-top:30vh">Открой магазин из Telegram-бота.</div>';throw new Error('auth')}
@@ -151,7 +154,7 @@ function load(){
     $('ava').textContent=(j.me.name||'?')[0].toUpperCase(); var ph=tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user&&tg.initDataUnsafe.user.photo_url; if(ph)$('ava').innerHTML='<img src="'+ph+'">';
     $('supT').textContent=j.support?'Пиши: '+j.support:'Напиши администратору магазина через бота.';
     if(!j.me.username){friend=true;$('sSelf').classList.remove('on');$('sFriend').classList.add('on');$('recBox').classList.remove('hidden')}
-    if(!j.card){$('mSeg').previousElementSibling.classList.add('hidden');$('mSeg').classList.add('hidden')}
+    if(!j.cards){$('mSeg').previousElementSibling.classList.add('hidden');$('mSeg').classList.add('hidden')}
     drawPacks();upd();drawOrders();
   });
 }
@@ -161,19 +164,20 @@ document.addEventListener('click',function(e){
   if(t.classList.contains('pack')){sel=+t.dataset.s;$('amt').value='';$('amtUsd').textContent='';drawPacks();upd();return}
   if(t.id==='sSelf'||t.id==='sFriend'){friend=t.id==='sFriend';$('sSelf').classList.toggle('on',!friend);$('sFriend').classList.toggle('on',friend);$('recBox').classList.toggle('hidden',!friend);return}
   if(t.id==='mCrypto'||t.id==='mCard'){method=t.id==='mCard'?'card':'crypto';$('mCrypto').classList.toggle('on',method==='crypto');$('mCard').classList.toggle('on',method==='card');drawPacks();upd();$('amt').dispatchEvent(new Event('input'));return}
+  if(t.dataset.bank){bank=t.dataset.bank;drawBanks();return}
   if(t.dataset.card){var oc=S.orders.filter(function(x){return x.id===t.dataset.card})[0];if(oc)openCard(oc);return}
   if(t.id==='cClose'){$('csheet').classList.remove('on');return}
-  if(t.id==='cCopy'){copy(S.card.number,'Номер карты скопирован');return}
+  if(t.id==='cCopy'){copy(cur.num,'Номер карты скопирован');return}
   if(t.id==='cCopyA'){copy(String(cur.uah),'Сумма скопирована');return}
   if(t.id==='cPaid'){if(busy||!cur)return;busy=true;t.disabled=true;api('/api/order/paid',{id:cur.id,sender:$('cSender').value}).then(function(j){busy=false;t.disabled=false;if(!j.ok)return toast(j.error||'Ошибка',1);$('csheet').classList.remove('on');toast('Спасибо! Проверяем перевод');return load().then(function(){view('ord')})}).catch(function(){busy=false;t.disabled=false;toast('Нет связи с сервером',1)});return}
   if(t.id==='buy'){var r=recip();if(!r)return toast('Укажи @username получателя',1);
-    $('shS').textContent=fmt(sel)+' ⭐';$('shR').textContent='@'+r;$('shU').textContent=money(priceOf(sel));$('go').textContent=method==='card'?'Перейти к оплате':'Оплатить в CryptoBot';$('sheet').classList.add('on');return}
+    $('shS').textContent=fmt(sel)+' ⭐';$('shR').textContent='@'+r;$('shU').textContent=money(priceOf(sel));$('go').textContent=method==='card'?'Перейти к оплате':'Оплатить в CryptoBot';drawBanks();$('sheet').classList.add('on');return}
   if(t.id==='cancel'){$('sheet').classList.remove('on');return}
   if(t.id==='go'){if(busy)return;busy=true;t.disabled=true;
-    api('/api/order',{method:method,stars:sel,recipient:friend?recip():'',self:!friend}).then(function(j){
+    api('/api/order',{method:method,bank:bank,stars:sel,recipient:friend?recip():'',self:!friend}).then(function(j){
       busy=false;t.disabled=false;$('sheet').classList.remove('on');
       if(!j.ok)return toast(j.error||'Ошибка',1);
-      if(j.method==='card')return load().then(function(){openCard({id:j.id,uah:j.uah,stars:j.stars,recipient:j.recipient,no:j.id.slice(-6).toUpperCase()})});
+      if(j.method==='card')return load().then(function(){openCard({id:j.id,bank:j.bank,uah:j.uah,stars:j.stars,recipient:j.recipient,no:j.id.slice(-6).toUpperCase()})});
       return load().then(function(){openPay(j.url);if(j.url==='#dev')toast('DEV: заказ создан');else toast('Счёт создан, оплати в CryptoBot')});
     }).catch(function(){busy=false;t.disabled=false;toast('Нет связи с сервером',1)});return}
   if(t.dataset.pay){var o=S.orders.filter(function(x){return x.id===t.dataset.pay})[0];if(o)openPay(o.url);return}

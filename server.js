@@ -60,7 +60,11 @@ async function cfgGet(k, def) { const r = (await B.batch([['SELECT value FROM co
 async function cfgSet(k, v) { await B.batch([['INSERT INTO config(key,value,updated) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated', [k, String(v), now()]]]); }
 const getPrice = async () => { const v = +(await cfgGet('price', DEF_PRICE)); return v > 0 ? v : DEF_PRICE; };
 const getUah = async () => { const v = +(await cfgGet('uah_rate', E.UAH_RATE || 42)); return v > 5 ? v : 42; }; /* гривен за 1 $ (с твоей наценкой) */
-const getCard = async () => ({ number: String(await cfgGet('card', E.CARD_NUMBER || '')).replace(/\s+/g, ''), holder: await cfgGet('holder', E.CARD_HOLDER || ''), bank: await cfgGet('bank', E.CARD_BANK || '') });
+const getCards = async () => { /* список карт: [{bank, number, holder}] */
+  try { const l = JSON.parse(await cfgGet('cards', '[]')); if (Array.isArray(l) && l.length) return l.filter(c => c && /^\d{16}$/.test(c.number)).slice(0, 4); } catch (e) { /* пусто */ }
+  const n = String(await cfgGet('card', E.CARD_NUMBER || '')).replace(/\s+/g, '');
+  return /^\d{16}$/.test(n) ? [{ bank: await cfgGet('bank', E.CARD_BANK || 'Карта'), number: n, holder: await cfgGet('holder', E.CARD_HOLDER || '') }] : [];
+};
 const CARD_TTL = Math.max(10, +E.CARD_TTL_MIN || 60) * 60;
 const calcUsd = (stars, price) => Math.max(0.5, Math.ceil(stars * price * 100 - 1e-9) / 100);
 
@@ -106,12 +110,13 @@ async function createOrder(u, b) {
   if (open >= 4) return { error: 'Слишком много неоплаченных счетов — оплати или подожди' };
   const usd = calcUsd(stars, await getPrice());
   const method = b.method === 'card' ? 'card' : 'crypto';
-  const card = await getCard();
-  if (method === 'card' && !card.number) return { error: 'Оплата картой сейчас недоступна' };
+  const cards = await getCards();
+  if (method === 'card' && !cards.length) return { error: 'Оплата картой сейчас недоступна' };
+  const bank = method === 'card' ? (cards.find(c => c.bank === String(b.bank || '')) || cards[0]).bank : null;
   const uah = method === 'card' ? Math.ceil(usd * await getUah() - 1e-9) : null;
   const id = 'O' + crypto.randomBytes(8).toString('hex');
-  await B.batch([["INSERT INTO orders(id,user,stars,recipient,usd,status,created,method,uah) VALUES(?,?,?,?,?,'new',?,?,?)", [id, u.id, stars, rec, usd, now(), method, uah]]]);
-  if (method === 'card') return { ok: true, id, method, uah, usd, stars, recipient: rec };
+  await B.batch([["INSERT INTO orders(id,user,stars,recipient,usd,status,created,method,uah,bank) VALUES(?,?,?,?,?,'new',?,?,?,?)", [id, u.id, stars, rec, usd, now(), method, uah, bank]]]);
+  if (method === 'card') return { ok: true, id, method, uah, usd, stars, recipient: rec, bank };
   try {
     let url, ext = null;
     if (CB_TOKEN) {
@@ -187,7 +192,7 @@ function serveStatic(res, p) {
   res.writeHead(200, { 'content-type': MIME[ext] || 'application/octet-stream', 'cache-control': ext === '.html' ? 'no-cache' : 'public, max-age=3600', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
   res.end(fs.readFileSync(full));
 }
-const pubOrder = o => ({ id: o.id, no: shortId(o.id), stars: o.stars, recipient: o.recipient, usd: o.usd, method: o.method || 'crypto', uah: o.uah, status: o.status, url: o.status === 'new' && o.method !== 'card' ? o.pay_url : null, created: o.created, paid_at: o.paid_at, done_at: o.done_at });
+const pubOrder = o => ({ id: o.id, no: shortId(o.id), stars: o.stars, recipient: o.recipient, usd: o.usd, method: o.method || 'crypto', uah: o.uah, bank: o.bank, status: o.status, url: o.status === 'new' && o.method !== 'card' ? o.pay_url : null, created: o.created, paid_at: o.paid_at, done_at: o.done_at });
 
 async function route(req, res) {
   const url = new URL(req.url, 'http://x'), p = url.pathname, ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
@@ -213,9 +218,9 @@ async function route(req, res) {
   if (p === '/api/shop' && req.method === 'GET') {
     if (limited(ip, 300)) return send(res, 429, { error: 'rate' });
     const u = authUser(req); if (!u) return send(res, 401, { error: 'auth' });
-    const user = await ensureUser(u), price = await getPrice(), rate = await getUah(), card = await getCard();
+    const user = await ensureUser(u), price = await getPrice(), rate = await getUah(), cards = await getCards();
     const orders = (await B.batch([['SELECT * FROM orders WHERE user=? AND status!=? ORDER BY created DESC LIMIT 30', [u.id, 'failed']]]))[0].rows;
-    return send(res, 200, { me: { id: u.id, name: u.name, username: u.username, banned: !!user.banned }, price, min: MIN_STARS, max: MAX_STARS, packs: PACKS.map(s => ({ stars: s, usd: calcUsd(s, price) })), pay: !!CB_TOKEN || DEV, uahRate: rate, card: card.number ? { number: card.number, holder: card.holder, bank: card.bank, ttl: CARD_TTL / 60 } : null, dev: DEV, support: E.SUPPORT || '', orders: orders.map(pubOrder) });
+    return send(res, 200, { me: { id: u.id, name: u.name, username: u.username, banned: !!user.banned }, price, min: MIN_STARS, max: MAX_STARS, packs: PACKS.map(s => ({ stars: s, usd: calcUsd(s, price) })), pay: !!CB_TOKEN || DEV, uahRate: rate, cards: cards.length ? cards : null, cardTtl: CARD_TTL / 60, dev: DEV, support: E.SUPPORT || '', orders: orders.map(pubOrder) });
   }
   if (p === '/api/quote' && req.method === 'GET') {
     const u = authUser(req); if (!u) return send(res, 401, { error: 'auth' });
@@ -244,7 +249,7 @@ async function route(req, res) {
     if (!o) return send(res, 404, { error: 'Заказ не найден' });
     const up = (await B.batch([["UPDATE orders SET status='review', sender=? WHERE id=? AND status IN ('new','expired')", [sender || null, o.id]]]))[0];
     if (up.changes !== 1) return send(res, 409, { error: 'Заказ уже в обработке' });
-    await notifyAdmins('🔎 <b>Проверь перевод по заказу №' + shortId(o.id) + '</b>\nСумма: <b>' + o.uah + ' ₴</b> на карту\n' + o.stars + ' ⭐ → @' + esc(o.recipient) + (sender ? '\nОтправитель: ' + esc(sender) : '') + '\nЕсли деньги пришли — подтверди в админке.');
+    await notifyAdmins('🔎 <b>Проверь перевод по заказу №' + shortId(o.id) + '</b>\nСумма: <b>' + o.uah + ' ₴</b> на карту ' + esc(o.bank || '') + '\n' + o.stars + ' ⭐ → @' + esc(o.recipient) + (sender ? '\nОтправитель: ' + esc(sender) : '') + '\nЕсли деньги пришли — подтверди в админке.');
     return send(res, 200, { ok: true });
   }
   if (p === '/api/dev/pay' && req.method === 'POST' && DEV) { /* только локальная проверка без бота */
@@ -261,7 +266,7 @@ async function route(req, res) {
         ['SELECT COUNT(*) c FROM users', []],
         ['SELECT o.*, u.name uname, u.username uuser FROM orders o LEFT JOIN users u ON u.id=o.user WHERE o.status!=? ORDER BY (o.status IN (?,?)) DESC, o.created DESC LIMIT 120', ['failed', 'paid', 'review']],
       ]));
-      return send(res, 200, { stats: st[0].rows, users: st[1].rows[0].c, orders: st[2].rows, price: await getPrice(), uahRate: await getUah(), card: await getCard(), cb: !!CB_TOKEN, hook: PUBLIC_URL ? PUBLIC_URL + '/hook/cryptobot/' + SECRET : '(задай PUBLIC_URL)', bot: !!BOT_TOKEN });
+      return send(res, 200, { stats: st[0].rows, users: st[1].rows[0].c, orders: st[2].rows, price: await getPrice(), uahRate: await getUah(), cards: await getCards(), cb: !!CB_TOKEN, hook: PUBLIC_URL ? PUBLIC_URL + '/hook/cryptobot/' + SECRET : '(задай PUBLIC_URL)', bot: !!BOT_TOKEN });
     }
     if (p === '/api/admin/order' && req.method === 'POST') {
       const b = await readBody(req, 1024), o = (await B.batch([['SELECT * FROM orders WHERE id=?', [String(b.id || '')]]]))[0].rows[0];
@@ -292,9 +297,12 @@ async function route(req, res) {
     if (p === '/api/admin/settings' && req.method === 'POST') {
       const b = await readBody(req, 1024);
       if (b.uah_rate != null) { const v = +b.uah_rate; if (!(v >= 5 && v <= 500)) return send(res, 400, { error: 'Курс гривны: от 5 до 500 ₴ за $' }); await cfgSet('uah_rate', v); }
-      if (b.card != null) { const c = String(b.card).replace(/\s+/g, ''); if (c && !/^\d{16}$/.test(c)) return send(res, 400, { error: 'Номер карты — 16 цифр' }); await cfgSet('card', c); }
-      if (b.holder != null) await cfgSet('holder', String(b.holder).slice(0, 60));
-      if (b.bank != null) await cfgSet('bank', String(b.bank).slice(0, 40));
+      if (Array.isArray(b.cards)) {
+        const l = b.cards.map(c => ({ bank: String(c.bank || '').trim().slice(0, 30), number: String(c.number || '').replace(/\s+/g, ''), holder: String(c.holder || '').trim().slice(0, 60) })).filter(c => c.number || c.bank);
+        for (const c of l) if (!c.bank || !/^\d{16}$/.test(c.number)) return send(res, 400, { error: 'У каждой карты нужны название банка и номер из 16 цифр' });
+        if (l.length > 4) return send(res, 400, { error: 'Не больше 4 карт' });
+        await cfgSet('cards', JSON.stringify(l));
+      }
       await audit('admin', 'settings', '', { keys: Object.keys(b) }); return send(res, 200, { ok: true });
     }
     if (p === '/api/admin/ban' && req.method === 'POST') {
