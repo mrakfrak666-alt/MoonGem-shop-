@@ -61,12 +61,10 @@ h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut)
 <div class="top"><div class="ava" id="ava"></div><div><b id="nm">…</b><span id="un"></span></div></div>
 
 <main id="v-shop">
-  <div class="hero"><svg class="big"><use href="#star"/></svg><h1>Telegram Stars<br>за крипту</h1><p>Покупай себе или дари другу — без верификации и ожидания</p><div class="tags"><i>⚡ за минуты</i><i>🔒 безопасно</i></div></div>
+  <div class="hero"><svg class="big"><use href="#star"/></svg><h1>Telegram Stars<br>в пару касаний</h1><p>Покупай себе или дари другу — без верификации и ожидания</p><div class="tags"><i>⚡ за минуты</i><i>🔒 безопасно</i></div></div>
   <h2>Кому</h2>
   <div class="seg"><button id="sSelf" class="on">Себе</button><button id="sFriend">Другу</button></div>
   <label class="inp hidden" id="recBox"><em>@</em><input id="rec" placeholder="username получателя" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="32"></label>
-  <h2>Оплата</h2>
-  <div class="seg" id="mSeg"><button id="mCrypto" class="on">Крипта</button><button id="mCard">Карта ₴</button></div>
   <h2>Сколько звёзд</h2>
   <div class="packs" id="packs"></div>
   <label class="inp"><svg width="22" height="22" style="margin-right:8px"><use href="#star"/></svg><input id="amt" type="number" inputmode="numeric" placeholder="Своё количество" min="50"><span id="amtUsd" style="color:var(--mut)"></span></label>
@@ -91,7 +89,8 @@ h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut)
 </nav>
 
 <div class="sheet" id="sheet"><div class="in"><h3>Подтверди заказ</h3>
-  <div class="sum"><span>Звёзды</span><b id="shS"></b></div><div class="sum"><span>Получатель</span><b id="shR"></b></div><div class="sum" style="border:0"><span>К оплате</span><b id="shU"></b></div>
+  <div class="sum"><span>Звёзды</span><b id="shS"></b></div><div class="sum"><span>Получатель</span><b id="shR"></b></div><div style="margin-top:14px"><small style="color:var(--mut)">Способ оплаты</small><div class="seg" id="mSeg" style="margin:6px 0 0"><button id="mCrypto" class="on">Крипта</button><button id="mCard">Карта ₴</button></div></div>
+  <div class="sum" style="border:0;margin-top:6px"><span>К оплате</span><b id="shU"></b></div>
   <div id="bankRow" class="hidden" style="margin-top:12px"><small style="color:var(--mut)">Куда переводить</small><div class="seg" id="bankSeg" style="margin:6px 0 0"></div></div>
   <button class="cta" id="go">Оплатить в CryptoBot</button><button class="x" id="cancel">Отмена</button></div></div>
 <div class="sheet" id="csheet"><div class="in"><h3>Оплата переводом на карту</h3><small style="color:var(--mut)" id="cInfo"></small>
@@ -115,17 +114,22 @@ function usd(n){return '$'+(Math.round(n*100)/100).toFixed(2)}
 function fmt(n){return String(n).replace(/\B(?=(\d{3})+(?!\d))/g,' ')}
 function priceOf(s){return Math.max(0.5,Math.ceil(s*S.price*100-1e-9)/100)}
 var method='crypto',cur=null,bank='';
-function money(u){return method==='card'?Math.ceil(u*S.uahRate-1e-9)+' ₴':usd(u)}
+function uah(u){return Math.ceil(u*S.uahRate-1e-9)+' ₴'}
+function money(u){return method==='card'?uah(u):usd(u)}
+function both(u){return usd(u)+(S.cards?' · '+uah(u):'')}
+function sheetUpd(){var sel2=priceOf(sel);$('mCrypto').classList.toggle('hidden',!S.pay);$('mCard').classList.toggle('hidden',!S.cards);
+  $('mSeg').classList.toggle('hidden',!(S.pay&&S.cards));$('mCrypto').classList.toggle('on',method==='crypto');$('mCard').classList.toggle('on',method==='card');
+  $('shU').textContent=money(sel2);$('go').textContent=method==='card'?'Перейти к оплате':'Оплатить в CryptoBot';drawBanks()}
 var ST={review:'Проверяем оплату',new:'Ждёт оплаты',paid:'В обработке',done:'Выдано',cancelled:'Отменён',refunded:'Возврат',expired:'Счёт истёк'};
 
 function drawPacks(){
-  $('packs').innerHTML=S.packs.map(function(p,i){return '<button class="pack'+(sel===p.stars&&!$('amt').value?' on':'')+'" data-s="'+p.stars+'">'+(p.stars===500?'<i class="hit">Хит</i>':'')+'<svg><use href="#star"/></svg><b>'+fmt(p.stars)+'</b><span>'+money(p.usd)+'</span></button>'}).join('');
+  $('packs').innerHTML=S.packs.map(function(p,i){return '<button class="pack'+(sel===p.stars&&!$('amt').value?' on':'')+'" data-s="'+p.stars+'">'+(p.stars===500?'<i class="hit">Хит</i>':'')+'<svg><use href="#star"/></svg><b>'+fmt(p.stars)+'</b><span>'+both(p.usd)+'</span></button>'}).join('');
 }
 function upd(){
   var b=$('buy'),st=sel;
   if(!st||st<S.min){b.disabled=true;b.textContent=st&&st<S.min?'Минимум '+S.min+' ⭐':'Выбери количество';return}
   if(st>S.max){b.disabled=true;b.textContent='Максимум '+fmt(S.max)+' ⭐';return}
-  b.disabled=false;b.textContent='Купить '+fmt(st)+' ⭐ · '+money(priceOf(st));
+  b.disabled=false;b.textContent='Купить '+fmt(st)+' ⭐ · '+usd(priceOf(st));
 }
 function recip(){return friend?$('rec').value.trim().replace(/^@/,''):(S.me.username||'')}
 function view(v){
@@ -154,7 +158,6 @@ function load(){
     $('ava').textContent=(j.me.name||'?')[0].toUpperCase(); var ph=tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user&&tg.initDataUnsafe.user.photo_url; if(ph)$('ava').innerHTML='<img src="'+ph+'">';
     $('supT').textContent=j.support?'Пиши: '+j.support:'Напиши администратору магазина через бота.';
     if(!j.me.username){friend=true;$('sSelf').classList.remove('on');$('sFriend').classList.add('on');$('recBox').classList.remove('hidden')}
-    if(!j.cards){$('mSeg').previousElementSibling.classList.add('hidden');$('mSeg').classList.add('hidden')}
     drawPacks();upd();drawOrders();
   });
 }
@@ -163,7 +166,7 @@ document.addEventListener('click',function(e){
   if(t.dataset.v)return view(t.dataset.v);
   if(t.classList.contains('pack')){sel=+t.dataset.s;$('amt').value='';$('amtUsd').textContent='';drawPacks();upd();return}
   if(t.id==='sSelf'||t.id==='sFriend'){friend=t.id==='sFriend';$('sSelf').classList.toggle('on',!friend);$('sFriend').classList.toggle('on',friend);$('recBox').classList.toggle('hidden',!friend);return}
-  if(t.id==='mCrypto'||t.id==='mCard'){method=t.id==='mCard'?'card':'crypto';$('mCrypto').classList.toggle('on',method==='crypto');$('mCard').classList.toggle('on',method==='card');drawPacks();upd();$('amt').dispatchEvent(new Event('input'));return}
+  if(t.id==='mCrypto'||t.id==='mCard'){method=t.id==='mCard'?'card':'crypto';sheetUpd();return}
   if(t.dataset.bank){bank=t.dataset.bank;drawBanks();return}
   if(t.dataset.card){var oc=S.orders.filter(function(x){return x.id===t.dataset.card})[0];if(oc)openCard(oc);return}
   if(t.id==='cClose'){$('csheet').classList.remove('on');return}
@@ -171,7 +174,7 @@ document.addEventListener('click',function(e){
   if(t.id==='cCopyA'){copy(String(cur.uah),'Сумма скопирована');return}
   if(t.id==='cPaid'){if(busy||!cur)return;busy=true;t.disabled=true;api('/api/order/paid',{id:cur.id,sender:$('cSender').value}).then(function(j){busy=false;t.disabled=false;if(!j.ok)return toast(j.error||'Ошибка',1);$('csheet').classList.remove('on');toast('Спасибо! Проверяем перевод');return load().then(function(){view('ord')})}).catch(function(){busy=false;t.disabled=false;toast('Нет связи с сервером',1)});return}
   if(t.id==='buy'){var r=recip();if(!r)return toast('Укажи @username получателя',1);
-    $('shS').textContent=fmt(sel)+' ⭐';$('shR').textContent='@'+r;$('shU').textContent=money(priceOf(sel));$('go').textContent=method==='card'?'Перейти к оплате':'Оплатить в CryptoBot';drawBanks();$('sheet').classList.add('on');return}
+    $('shS').textContent=fmt(sel)+' ⭐';$('shR').textContent='@'+r;if(!S.pay)method='card';else if(!S.cards)method='crypto';sheetUpd();$('sheet').classList.add('on');return}
   if(t.id==='cancel'){$('sheet').classList.remove('on');return}
   if(t.id==='go'){if(busy)return;busy=true;t.disabled=true;
     api('/api/order',{method:method,bank:bank,stars:sel,recipient:friend?recip():'',self:!friend}).then(function(j){
@@ -183,7 +186,7 @@ document.addEventListener('click',function(e){
   if(t.dataset.pay){var o=S.orders.filter(function(x){return x.id===t.dataset.pay})[0];if(o)openPay(o.url);return}
   if(t.dataset.chk){api('/api/order/check',{id:t.dataset.chk}).then(function(j){return load().then(function(){toast(j.status==='paid'||j.status==='done'?'Оплата получена ✅':'Пока не оплачен')})});return}
 });
-$('amt').addEventListener('input',function(){var v=Math.floor(+this.value);sel=v>0?v:0;$('amtUsd').textContent=v>=S.min&&v<=S.max?money(priceOf(v)):'';drawPacks();upd()});
+$('amt').addEventListener('input',function(){var v=Math.floor(+this.value);sel=v>0?v:0;$('amtUsd').textContent=v>=S.min&&v<=S.max?both(priceOf(v)):'';drawPacks();upd()});
 /* пока есть неоплаченные/необработанные заказы — обновляем список */
 setInterval(function(){if(S&&!document.hidden&&S.orders.some(function(o){return o.status==='new'||o.status==='paid'||o.status==='review'}))load().catch(function(){})},8000);
 document.addEventListener('visibilitychange',function(){if(!document.hidden&&S)load().catch(function(){})});
