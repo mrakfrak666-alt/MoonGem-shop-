@@ -20,7 +20,9 @@ const PUBLIC_URL = (E.PUBLIC_URL || E.RENDER_EXTERNAL_URL || '').replace(/\/+$/,
 const DEV = !BOT_TOKEN;
 const TTL = Math.max(5, +E.PAY_TTL_MIN || 30) * 60;
 const MIN_STARS = +E.MIN_STARS || 50, MAX_STARS = +E.MAX_STARS || 100000;
-const DEF_PRICE = +E.STAR_PRICE_USD || 0.0185; /* цена одной звезды в долларах; в админке можно менять */
+const DEF_TON100 = +E.TON_PER_100 || 2.1; /* цена 100 звёзд в TON (Gram); обновляется с Fragment раз в сутки, в админке можно задать вручную */
+const DEF_GRAM_UAH = +E.GRAM_UAH || 39.1; /* гривен за 1 TON (Gram) */
+const FRAGMENT = (E.FRAGMENT_URL || 'https://fragment.com').replace(/\/+$/, '');
 const PACKS = [50, 100, 250, 500, 1000, 2500, 5000, 10000];
 const SECRET = E.PAY_PATH_SECRET || crypto.createHash('sha256').update('shop|' + BOT_TOKEN + '|' + CB_TOKEN + '|' + ADMIN_KEY).digest('hex').slice(0, 24);
 const TG_SECRET = crypto.createHash('sha256').update('tg|' + SECRET).digest('hex').slice(0, 32);
@@ -58,15 +60,18 @@ async function audit(admin, action, target, details) { try { await B.batch([['IN
 /* ---------- настройки (цена за звезду) ---------- */
 async function cfgGet(k, def) { const r = (await B.batch([['SELECT value FROM config WHERE key=?', [k]]]))[0].rows[0]; return r ? r.value : def; }
 async function cfgSet(k, v) { await B.batch([['INSERT INTO config(key,value,updated) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated', [k, String(v), now()]]]); }
-const getPrice = async () => { const v = +(await cfgGet('price', DEF_PRICE)); return v > 0 ? v : DEF_PRICE; };
-const getUah = async () => { const v = +(await cfgGet('uah_rate', E.UAH_RATE || 42)); return v > 5 ? v : 42; }; /* гривен за 1 $ (с твоей наценкой) */
+const getTon100 = async () => { const v = +(await cfgGet('ton100', DEF_TON100)); return v > 0 ? v : DEF_TON100; };
+const getMarkup = async () => Math.max(0, Math.min(100, +(await cfgGet('markup', 0)) || 0)); /* твоя наценка в % сверху */
+const getPer = async () => (await getTon100()) / 100 * (1 + (await getMarkup()) / 100); /* TON за 1 звезду с наценкой */
+const getGramUah = async () => { const v = +(await cfgGet('gram_uah', DEF_GRAM_UAH)); return v > 1 ? v : DEF_GRAM_UAH; };
 const getCards = async () => { /* список карт: [{bank, number, holder}] */
   try { const l = JSON.parse(await cfgGet('cards', '[]')); if (Array.isArray(l) && l.length) return l.filter(c => c && /^\d{16}$/.test(c.number)).slice(0, 4); } catch (e) { /* пусто */ }
   const n = String(await cfgGet('card', E.CARD_NUMBER || '')).replace(/\s+/g, '');
   return /^\d{16}$/.test(n) ? [{ bank: await cfgGet('bank', E.CARD_BANK || 'Карта'), number: n, holder: await cfgGet('holder', E.CARD_HOLDER || '') }] : [];
 };
 const CARD_TTL = Math.max(10, +E.CARD_TTL_MIN || 60) * 60;
-const calcUsd = (stars, price) => Math.max(0.5, Math.ceil(stars * price * 100 - 1e-9) / 100);
+const calcTon = (stars, per) => Math.max(0.01, Math.ceil(stars * per * 100 - 1e-9) / 100);
+const calcUah = (ton, rate) => Math.ceil(ton * rate - 1e-9);
 
 /* ---------- авторизация Mini App ---------- */
 function authUser(req) {
@@ -108,20 +113,20 @@ async function createOrder(u, b) {
   const user = await ensureUser(u); if (user.banned) return { banned: true };
   const open = (await B.batch([["SELECT COUNT(*) c FROM orders WHERE user=? AND status='new' AND created>?", [u.id, now() - TTL * 1000]]]))[0].rows[0].c;
   if (open >= 4) return { error: 'Слишком много неоплаченных счетов — оплати или подожди' };
-  const usd = calcUsd(stars, await getPrice());
+  const ton = calcTon(stars, await getPer());
   const method = b.method === 'card' ? 'card' : 'crypto';
   const cards = await getCards();
   if (method === 'card' && !cards.length) return { error: 'Оплата картой сейчас недоступна' };
   const bank = method === 'card' ? (cards.find(c => c.bank === String(b.bank || '')) || cards[0]).bank : null;
-  const uah = method === 'card' ? Math.ceil(usd * await getUah() - 1e-9) : null;
+  const uah = method === 'card' ? calcUah(ton, await getGramUah()) : null;
   const id = 'O' + crypto.randomBytes(8).toString('hex');
-  await B.batch([["INSERT INTO orders(id,user,stars,recipient,usd,status,created,method,uah,bank) VALUES(?,?,?,?,?,'new',?,?,?,?)", [id, u.id, stars, rec, usd, now(), method, uah, bank]]]);
-  if (method === 'card') return { ok: true, id, method, uah, usd, stars, recipient: rec, bank };
+  await B.batch([["INSERT INTO orders(id,user,stars,recipient,usd,ton,status,created,method,uah,bank) VALUES(?,?,?,?,0,?,'new',?,?,?,?)", [id, u.id, stars, rec, ton, now(), method, uah, bank]]]);
+  if (method === 'card') return { ok: true, id, method, uah, ton, stars, recipient: rec, bank };
   try {
     let url, ext = null;
     if (CB_TOKEN) {
       const j = (await jpost(CB_URL + '/api/createInvoice', { 'Crypto-Pay-API-Token': CB_TOKEN }, Object.assign({
-        currency_type: 'fiat', fiat: 'USD', amount: money(usd), accepted_assets: 'USDT,TON,USDC,BTC,ETH,LTC,TRX,BNB',
+        currency_type: 'crypto', asset: 'TON', amount: String(ton),
         description: stars + ' Telegram Stars → @' + rec, payload: id, expires_in: TTL,
       }, BOT_USERNAME ? { paid_btn_name: 'openBot', paid_btn_url: 'https://t.me/' + BOT_USERNAME } : {}))).json;
       if (!j || !j.ok) throw new Error('cryptobot: ' + JSON.stringify(j && j.error || j));
@@ -129,7 +134,7 @@ async function createOrder(u, b) {
     } else if (DEV) url = '#dev';
     else throw new Error('нет способа оплаты (CRYPTOBOT_TOKEN)');
     await B.batch([['UPDATE orders SET pay_url=?, invoice_id=? WHERE id=?', [url, ext != null ? String(ext) : null, id]]]);
-    return { ok: true, id, url, usd, stars, recipient: rec };
+    return { ok: true, id, url, ton, stars, recipient: rec };
   } catch (e) {
     console.error('order create:', e.message);
     await B.batch([["UPDATE orders SET status='failed' WHERE id=?", [id]]]);
@@ -139,12 +144,11 @@ async function createOrder(u, b) {
 async function settle(id, ext, minUsd) {
   const row = (await B.batch([['SELECT * FROM orders WHERE id=?', [id]]]))[0].rows[0]; if (!row) return false;
   if (ext && row.invoice_id && String(ext) !== String(row.invoice_id)) return false;
-  if (minUsd != null && row.usd - minUsd > 0.011) return false;
   const up = (await B.batch([["UPDATE orders SET status='paid', paid_at=? WHERE id=? AND status IN ('new','expired','review')", [now(), id]]]))[0];
   if (up.changes !== 1) return false;
-  await audit('system', 'order-paid', id, { usd: row.usd });
+  await audit('system', 'order-paid', id, { ton: row.ton });
   await say(row.user, '✅ <b>Оплата получена!</b>\n' + row.stars + ' ⭐ → @' + esc(row.recipient) + '\nЗаказ №' + shortId(id) + ' в обработке, обычно это занимает несколько минут.');
-  await notifyAdmins('💰 <b>Новый оплаченный заказ №' + shortId(id) + '</b>\n' + row.stars + ' ⭐ → @' + esc(row.recipient) + '\nСумма: ' + (row.method === 'card' ? row.uah + ' ₴' : '$' + money(row.usd)) + '\nОткрой админку и выдай звёзды.');
+  await notifyAdmins('💰 <b>Новый оплаченный заказ №' + shortId(id) + '</b>\n' + row.stars + ' ⭐ → @' + esc(row.recipient) + '\nСумма: ' + (row.method === 'card' ? row.uah + ' ₴' : (row.ton != null ? row.ton + ' TON' : '$' + money(row.usd))) + '\nОткрой админку и выдай звёзды.');
   return true;
 }
 async function pollInvoices() {
@@ -182,6 +186,47 @@ async function setupBot() {
   await tg('setMyCommands', { commands: [{ command: 'start', description: 'Открыть магазин' }, { command: 'orders', description: 'Мои заказы' }, { command: 'help', description: 'Помощь' }] });
 }
 
+/* ---------- цены с Fragment (раз в сутки) ----------
+   У Fragment нет открытого API: берём страницу покупки, достаём адрес их внутреннего API и спрашиваем цену 100 звёзд.
+   Если формат ответа изменился или Fragment закрылся защитой — цена остаётся прежней, тебе приходит сообщение. */
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+async function fetchFragmentTon100() {
+  const page = await jfetch(FRAGMENT + '/stars/buy', { headers: { 'user-agent': UA, 'accept-language': 'en-US,en;q=0.9' } });
+  const m = /"apiUrl"\s*:\s*"([^"]+)"/.exec(page.text || '');
+  if (page.status !== 200 || !m) throw new Error('страница Fragment недоступна или изменилась (код ' + page.status + ')');
+  const api = new URL(m[1].replace(/\\\//g, '/'), FRAGMENT).href;
+  const r = await jfetch(api, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8', 'x-requested-with': 'XMLHttpRequest', 'user-agent': UA, referer: FRAGMENT + '/stars/buy' }, body: 'quantity=100&method=updateStarsPrices' });
+  const j = r.json; if (!j) throw new Error('Fragment ответил не JSON (код ' + r.status + ')');
+  let v = +(j.cur_price || j.price || 0);
+  if (!(v > 0)) { const mm = /icon-ton[^>]*>\s*([\d.,]+)/.exec(String(r.text).replace(/\\"/g, '"')); if (mm) v = parseFloat(mm[1].replace(/,/g, '')); }
+  if (!(v > 0)) throw new Error('в ответе Fragment не нашлась цена');
+  return Math.round(v * 1000) / 1000;
+}
+async function updateFragment(force) {
+  const auto = (await cfgGet('frag_auto', '1')) === '1';
+  if (!force && !auto) return { ok: false, skipped: true };
+  try {
+    const v = await fetchFragmentTon100(), cur = await getTon100();
+    if (!(v >= cur * 0.4 && v <= cur * 2.5)) throw new Error('цена с Fragment (' + v + ' TON за 100 ⭐) сильно отличается от текущей (' + cur + ') — не применяю, проверь вручную');
+    await cfgSet('ton100', v); await cfgSet('frag_at', now()); await cfgSet('frag_try', now());
+    await cfgSet('frag_status', 'ок: 100 ⭐ = ' + v + ' TON (' + new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC)');
+    await audit('system', 'fragment', '', { v });
+    return { ok: true, ton100: v };
+  } catch (e) {
+    await cfgSet('frag_try', now()); await cfgSet('frag_status', 'ошибка: ' + e.message);
+    const last = +(await cfgGet('frag_warned', 0));
+    if (!force && now() - last > 24 * 3600e3) { await cfgSet('frag_warned', now()); await notifyAdmins('⚠️ Не удалось обновить цену звёзд с Fragment: ' + esc(e.message) + '\nПока действует прежняя цена. Её можно задать вручную в админке.'); }
+    return { ok: false, error: e.message };
+  }
+}
+async function fragmentTick() {
+  try {
+    if ((await cfgGet('frag_auto', '1')) !== '1') return;
+    const at = +(await cfgGet('frag_at', 0)), tried = +(await cfgGet('frag_try', 0));
+    if (now() - at > 24 * 3600e3 && now() - tried > 3600e3) await updateFragment(false);
+  } catch (e) { console.error('fragment:', e.message); }
+}
+
 /* ---------- HTTP ---------- */
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.ico': 'image/x-icon' };
 function serveStatic(res, p) {
@@ -192,7 +237,7 @@ function serveStatic(res, p) {
   res.writeHead(200, { 'content-type': MIME[ext] || 'application/octet-stream', 'cache-control': ext === '.html' ? 'no-cache' : 'public, max-age=3600', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
   res.end(fs.readFileSync(full));
 }
-const pubOrder = o => ({ id: o.id, no: shortId(o.id), stars: o.stars, recipient: o.recipient, usd: o.usd, method: o.method || 'crypto', uah: o.uah, bank: o.bank, status: o.status, url: o.status === 'new' && o.method !== 'card' ? o.pay_url : null, created: o.created, paid_at: o.paid_at, done_at: o.done_at });
+const pubOrder = o => ({ id: o.id, no: shortId(o.id), stars: o.stars, recipient: o.recipient, ton: o.ton, usd: o.usd, method: o.method || 'crypto', uah: o.uah, bank: o.bank, status: o.status, url: o.status === 'new' && o.method !== 'card' ? o.pay_url : null, created: o.created, paid_at: o.paid_at, done_at: o.done_at });
 
 async function route(req, res) {
   const url = new URL(req.url, 'http://x'), p = url.pathname, ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
@@ -218,15 +263,15 @@ async function route(req, res) {
   if (p === '/api/shop' && req.method === 'GET') {
     if (limited(ip, 300)) return send(res, 429, { error: 'rate' });
     const u = authUser(req); if (!u) return send(res, 401, { error: 'auth' });
-    const user = await ensureUser(u), price = await getPrice(), rate = await getUah(), cards = await getCards();
+    const user = await ensureUser(u), per = await getPer(), rate = await getGramUah(), cards = await getCards();
     const orders = (await B.batch([['SELECT * FROM orders WHERE user=? AND status!=? ORDER BY created DESC LIMIT 30', [u.id, 'failed']]]))[0].rows;
-    return send(res, 200, { me: { id: u.id, name: u.name, username: u.username, banned: !!user.banned }, price, min: MIN_STARS, max: MAX_STARS, packs: PACKS.map(s => ({ stars: s, usd: calcUsd(s, price) })), pay: !!CB_TOKEN || DEV, uahRate: rate, cards: cards.length ? cards : null, cardTtl: CARD_TTL / 60, dev: DEV, support: E.SUPPORT || '', orders: orders.map(pubOrder) });
+    return send(res, 200, { me: { id: u.id, name: u.name, username: u.username, banned: !!user.banned }, per, min: MIN_STARS, max: MAX_STARS, packs: PACKS.map(s => ({ stars: s, ton: calcTon(s, per) })), pay: !!CB_TOKEN || DEV, gramUah: rate, cards: cards.length ? cards : null, cardTtl: CARD_TTL / 60, dev: DEV, support: E.SUPPORT || '', orders: orders.map(pubOrder) });
   }
   if (p === '/api/quote' && req.method === 'GET') {
     const u = authUser(req); if (!u) return send(res, 401, { error: 'auth' });
     const s = Math.floor(+url.searchParams.get('stars'));
     if (!(s >= MIN_STARS && s <= MAX_STARS)) return send(res, 400, { error: 'range' });
-    return send(res, 200, { stars: s, usd: calcUsd(s, await getPrice()) });
+    { const per = await getPer(), ton = calcTon(s, per); return send(res, 200, { stars: s, ton, uah: calcUah(ton, await getGramUah()) }); }
   }
   if (p === '/api/order' && req.method === 'POST') {
     if (limited(ip, 40)) return send(res, 429, { error: 'rate' });
@@ -262,11 +307,11 @@ async function route(req, res) {
     if (!isAdminReq(req)) return send(res, 401, { error: 'auth' });
     if (p === '/api/admin/overview') {
       const st = (await B.batch([
-        ["SELECT status, COUNT(*) c, COALESCE(SUM(usd),0) usd, COALESCE(SUM(stars),0) stars FROM orders GROUP BY status", []],
+        ["SELECT status, COUNT(*) c, COALESCE(SUM(ton),0) ton, COALESCE(SUM(stars),0) stars FROM orders GROUP BY status", []],
         ['SELECT COUNT(*) c FROM users', []],
         ['SELECT o.*, u.name uname, u.username uuser FROM orders o LEFT JOIN users u ON u.id=o.user WHERE o.status!=? ORDER BY (o.status IN (?,?)) DESC, o.created DESC LIMIT 120', ['failed', 'paid', 'review']],
       ]));
-      return send(res, 200, { stats: st[0].rows, users: st[1].rows[0].c, orders: st[2].rows, price: await getPrice(), uahRate: await getUah(), cards: await getCards(), cb: !!CB_TOKEN, hook: PUBLIC_URL ? PUBLIC_URL + '/hook/cryptobot/' + SECRET : '(задай PUBLIC_URL)', bot: !!BOT_TOKEN });
+      return send(res, 200, { stats: st[0].rows, users: st[1].rows[0].c, orders: st[2].rows, ton100: await getTon100(), markup: await getMarkup(), gramUah: await getGramUah(), auto: (await cfgGet('frag_auto', '1')) === '1', fragStatus: await cfgGet('frag_status', 'ещё не обновлялось'), fragAt: +(await cfgGet('frag_at', 0)), cards: await getCards(), cb: !!CB_TOKEN, hook: PUBLIC_URL ? PUBLIC_URL + '/hook/cryptobot/' + SECRET : '(задай PUBLIC_URL)', bot: !!BOT_TOKEN });
     }
     if (p === '/api/admin/order' && req.method === 'POST') {
       const b = await readBody(req, 1024), o = (await B.batch([['SELECT * FROM orders WHERE id=?', [String(b.id || '')]]]))[0].rows[0];
@@ -289,14 +334,12 @@ async function route(req, res) {
       else await say(o.user, '❌ Заказ №' + shortId(o.id) + ' отменён.' + (note ? '\n' + esc(note) : ''));
       return send(res, 200, { ok: true });
     }
-    if (p === '/api/admin/price' && req.method === 'POST') {
-      const v = +(await readBody(req, 256)).price;
-      if (!(v >= 0.005 && v <= 1)) return send(res, 400, { error: 'Цена за звезду должна быть от 0.005 до 1 $' });
-      await cfgSet('price', v); await audit('admin', 'price', '', { v }); return send(res, 200, { ok: true, price: v });
-    }
     if (p === '/api/admin/settings' && req.method === 'POST') {
       const b = await readBody(req, 1024);
-      if (b.uah_rate != null) { const v = +b.uah_rate; if (!(v >= 5 && v <= 500)) return send(res, 400, { error: 'Курс гривны: от 5 до 500 ₴ за $' }); await cfgSet('uah_rate', v); }
+      if (b.gram_uah != null) { const v = +b.gram_uah; if (!(v >= 5 && v <= 500)) return send(res, 400, { error: 'Курс: от 5 до 500 ₴ за 1 TON' }); await cfgSet('gram_uah', v); }
+      if (b.ton100 != null) { const v = +b.ton100; if (!(v >= 0.05 && v <= 500)) return send(res, 400, { error: '100 звёзд = от 0.05 до 500 TON' }); await cfgSet('ton100', v); }
+      if (b.markup != null) { const v = +b.markup; if (!(v >= 0 && v <= 100)) return send(res, 400, { error: 'Наценка: от 0 до 100 %' }); await cfgSet('markup', v); }
+      if (b.auto != null) await cfgSet('frag_auto', b.auto ? '1' : '0');
       if (Array.isArray(b.cards)) {
         const l = b.cards.map(c => ({ bank: String(c.bank || '').trim().slice(0, 30), number: String(c.number || '').replace(/\s+/g, ''), holder: String(c.holder || '').trim().slice(0, 60) })).filter(c => c.number || c.bank);
         for (const c of l) if (!c.bank || !/^\d{16}$/.test(c.number)) return send(res, 400, { error: 'У каждой карты нужны название банка и номер из 16 цифр' });
@@ -304,6 +347,9 @@ async function route(req, res) {
         await cfgSet('cards', JSON.stringify(l));
       }
       await audit('admin', 'settings', '', { keys: Object.keys(b) }); return send(res, 200, { ok: true });
+    }
+    if (p === '/api/admin/fragment' && req.method === 'POST') {
+      const r = await updateFragment(true); return send(res, r.ok ? 200 : 400, r);
     }
     if (p === '/api/admin/ban' && req.method === 'POST') {
       const b = await readBody(req, 256); await B.batch([['UPDATE users SET banned=? WHERE id=?', [b.banned ? 1 : 0, String(b.id || '')]]]); await audit('admin', 'ban', b.id, { banned: !!b.banned }); return send(res, 200, { ok: true });
@@ -324,6 +370,7 @@ async function route(req, res) {
   B = await store.open({ TURSO_URL: E.TURSO_URL, TURSO_TOKEN: E.TURSO_TOKEN, DATA_DIR });
   http.createServer((req, res) => { route(req, res).catch(e => { console.error('route:', e.message); if (!res.headersSent) send(res, 500, { error: 'server' }); }); }).listen(PORT, () => console.log('StarShop на порту ' + PORT + (DEV ? ' (DEV: без BOT_TOKEN, вход по x-dev-user)' : '')));
   setInterval(pollInvoices, 30000).unref();
+  setTimeout(fragmentTick, 15000).unref(); setInterval(fragmentTick, 15 * 60e3).unref();
   setupBot().catch(e => console.error('Бот:', e.message));
   if (CB_TOKEN && !PUBLIC_URL) console.log('PUBLIC_URL не задан: вебхук CryptoBot не принимается, работает проверка раз в 30 секунд');
 })();

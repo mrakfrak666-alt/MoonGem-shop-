@@ -110,11 +110,11 @@ function api(path,body){
   return fetch(path,{method:body?'POST':'GET',headers:h,body:body?JSON.stringify(body):undefined}).then(function(r){return r.json().then(function(j){j.__s=r.status;return j})});
 }
 function toast(t,bad){var e=$('toast');e.textContent=t;e.className='toast on'+(bad?' bad':'');clearTimeout(toast.t);toast.t=setTimeout(function(){e.className='toast'},3200)}
-function usd(n){return '$'+(Math.round(n*100)/100).toFixed(2)}
+function usd(n){return (Math.round(n*100)/100)+' TON'}
 function fmt(n){return String(n).replace(/\B(?=(\d{3})+(?!\d))/g,' ')}
-function priceOf(s){return Math.max(0.5,Math.ceil(s*S.price*100-1e-9)/100)}
+function priceOf(s){return Math.max(0.01,Math.ceil(s*S.per*100-1e-9)/100)}
 var method='crypto',cur=null,bank='';
-function uah(u){return Math.ceil(u*S.uahRate-1e-9)+' ₴'}
+function uah(u){return Math.ceil(u*S.gramUah-1e-9)+' ₴'}
 function money(u){return method==='card'?uah(u):usd(u)}
 function both(u){return usd(u)+(S.cards?' · '+uah(u):'')}
 function sheetUpd(){var sel2=priceOf(sel);$('mCrypto').classList.toggle('hidden',!S.pay);$('mCard').classList.toggle('hidden',!S.cards);
@@ -123,7 +123,7 @@ function sheetUpd(){var sel2=priceOf(sel);$('mCrypto').classList.toggle('hidden'
 var ST={review:'Проверяем оплату',new:'Ждёт оплаты',paid:'В обработке',done:'Выдано',cancelled:'Отменён',refunded:'Возврат',expired:'Счёт истёк'};
 
 function drawPacks(){
-  $('packs').innerHTML=S.packs.map(function(p,i){return '<button class="pack'+(sel===p.stars&&!$('amt').value?' on':'')+'" data-s="'+p.stars+'">'+(p.stars===500?'<i class="hit">Хит</i>':'')+'<svg><use href="#star"/></svg><b>'+fmt(p.stars)+'</b><span>'+both(p.usd)+'</span></button>'}).join('');
+  $('packs').innerHTML=S.packs.map(function(p,i){return '<button class="pack'+(sel===p.stars&&!$('amt').value?' on':'')+'" data-s="'+p.stars+'">'+(p.stars===500?'<i class="hit">Хит</i>':'')+'<svg><use href="#star"/></svg><b>'+fmt(p.stars)+'</b><span>'+both(p.ton)+'</span></button>'}).join('');
 }
 function upd(){
   var b=$('buy'),st=sel;
@@ -140,7 +140,7 @@ function view(v){
 }
 function drawOrders(){
   var L=S.orders; $('ordList').innerHTML=L.length?L.map(function(o){
-    return '<div class="ord"><div class="r"><b>'+fmt(o.stars)+' ⭐</b><span class="st '+o.status+'">'+ST[o.status]+'</span></div><div class="r" style="margin-top:4px"><small>№'+o.no+' · @'+o.recipient+'</small><small>'+(o.method==='card'?o.uah+' ₴':usd(o.usd))+'</small></div>'
+    return '<div class="ord"><div class="r"><b>'+fmt(o.stars)+' ⭐</b><span class="st '+o.status+'">'+ST[o.status]+'</span></div><div class="r" style="margin-top:4px"><small>№'+o.no+' · @'+o.recipient+'</small><small>'+(o.method==='card'?o.uah+' ₴':(o.ton!=null?usd(o.ton):'$'+o.usd))+'</small></div>'
     +(o.status==='new'?(o.method==='card'?'<div class="btns"><button class="p" data-card="'+o.id+'">Реквизиты и оплата</button></div>':'<div class="btns"><button class="p" data-pay="'+o.id+'">Оплатить</button><button data-chk="'+o.id+'">Проверить</button></div>'):o.status==='review'?'<small style="display:block;margin-top:8px">Проверяем перевод — обычно до 15 минут.</small>':'')+'</div>'}).join(''):'<div class="empty">Заказов пока нет.<br>Выбери звёзды в магазине.</div>';
   var n=L.filter(function(o){return o.status==='new'||o.status==='paid'||o.status==='review'}).length; $('dot').textContent=n; $('dot').classList.toggle('hidden',!n);
 }
