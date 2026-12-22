@@ -170,7 +170,7 @@ async function onBot(u) {
   const m = u.message; if (!m || !m.chat || m.chat.type !== 'private') return;
   const text = String(m.text || '');
   const kb = appUrl() ? { inline_keyboard: [[{ text: '⭐ Купить Stars', web_app: { url: appUrl() } }]] } : undefined;
-  if (/^\/start/.test(text)) await say(m.chat.id, '⭐ <b>Магазин Telegram Stars</b>\n\nПокупай Stars себе или в подарок другу: оплата криптовалютой, без КУС и ожидания.\n\n• от ' + MIN_STARS + ' ⭐\n• выдача вручную за несколько минут\n• можно отправить на любой @username', kb);
+  if (/^\/start/.test(text)) await say(m.chat.id, '🌙 <b>MoonGem Shop</b>\n\n⭐ Telegram Stars от ' + MIN_STARS + ' штук\n🎁 Себе или другу на любой @username\n💳 Крипта, monobank, ПриватБанк\n⏱ Выдаём вручную после оплаты\n\nЖми кнопку ниже 👇', kb);
   else if (/^\/(orders|заказы)/.test(text)) {
     const list = (await B.batch([['SELECT * FROM orders WHERE user=? ORDER BY created DESC LIMIT 5', [String(m.chat.id)]]]))[0].rows;
     await say(m.chat.id, list.length ? '<b>Твои заказы</b>\n' + list.map(o => '№' + shortId(o.id) + ' · ' + o.stars + ' ⭐ → @' + esc(o.recipient) + ' · ' + statusRu(o.status)).join('\n') : 'Заказов пока нет.', kb);
@@ -178,12 +178,33 @@ async function onBot(u) {
   else if (ADMIN_IDS.includes(String(m.chat.id)) && /^\/admin/.test(text)) await say(m.chat.id, 'Админка: ' + (appUrl() ? appUrl() + '/admin' : '/admin'));
 }
 const statusRu = s => ({ review: '🔎 проверяем оплату',  new: '⏳ ждёт оплаты', paid: '🔄 в обработке', done: '✅ выдано', cancelled: '❌ отменён', refunded: '↩️ возврат', expired: '⌛ истёк', failed: '⚠️ ошибка' }[s] || s);
+/* оформление бота: имя, описания и аватар (картинку описания Telegram даёт менять только в BotFather) */
+async function setupProfile() {
+  const name = 'MoonGem Shop ⭐ Telegram Stars';
+  const about = '⭐ Telegram Stars от 50 штук. Себе или в подарок. Крипта или карта.';
+  const desc = '🌙 MoonGem Shop: покупай Telegram Stars просто.\n\n⭐ От 50 звёзд\n🎁 Себе или другу\n💳 Крипта, monobank, ПриватБанк\n⏱ Выдаём вручную после оплаты\n\nЖми «Старт» 👇';
+  const log = (what, r) => { if (!r.json || !r.json.ok) console.log('Профиль бота, ' + what + ':', (r.json && r.json.description) || r.status); return !!(r.json && r.json.ok); };
+  /* меняем только то, что отличается: Telegram ограничивает частоту таких запросов */
+  for (const [get, set, key, field, val] of [['getMyName', 'setMyName', 'name', 'name', name], ['getMyShortDescription', 'setMyShortDescription', 'short_description', 'short_description', about], ['getMyDescription', 'setMyDescription', 'description', 'description', desc]]) {
+    const cur = await tg(get, {});
+    if (!(cur.json && cur.json.ok && cur.json.result[field] === val)) log(key, await tg(set, { [key]: val }));
+  }
+  const img = fs.readFileSync(path.join(__dirname, 'botavatar.jpg'));
+  const mark = crypto.createHash('sha256').update(img).digest('hex').slice(0, 16);
+  if ((await cfgGet('bot_avatar', '')) === mark) return;
+  const form = new FormData();
+  form.append('photo', JSON.stringify({ type: 'static', photo: 'attach://file' }));
+  form.append('file', new Blob([img], { type: 'image/jpeg' }), 'avatar.jpg');
+  if (log('аватар', await jfetch(TG_API + '/bot' + BOT_TOKEN + '/setMyProfilePhoto', { method: 'POST', body: form })))
+    await cfgSet('bot_avatar', mark);
+}
 async function setupBot() {
   if (!BOT_TOKEN || !PUBLIC_URL) return console.log('Вебхук бота не ставится: нужны BOT_TOKEN и PUBLIC_URL');
   const r = await tg('setWebhook', { url: PUBLIC_URL + '/hook/tg/' + SECRET, allowed_updates: ['message'], secret_token: TG_SECRET });
   console.log('Вебхук бота:', r.json && r.json.ok ? 'ok' : JSON.stringify(r.json));
   await tg('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Купить Stars', web_app: { url: PUBLIC_URL } } });
   await tg('setMyCommands', { commands: [{ command: 'start', description: 'Открыть магазин' }, { command: 'orders', description: 'Мои заказы' }, { command: 'help', description: 'Помощь' }] });
+  await setupProfile();
 }
 
 /* ---------- цены с Fragment (раз в сутки) ----------
